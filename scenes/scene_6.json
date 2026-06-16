@@ -1,0 +1,245 @@
+{
+    "camera": {
+        "numShots": 4,
+        "position": [
+            [
+                4.051,
+                1.856,
+                -5.477
+            ],
+            [
+                2.3952,
+                1.5063,
+                -5.59841
+            ],
+            [
+                2.93304,
+                2.95142,
+                -7.18174
+            ],
+            [
+                0.74331,
+                2.81747,
+                -8.17816
+            ]
+        ],
+        "angle": [
+            [
+                235.40601,
+                -19.0
+            ],
+            [
+                206.43723,
+                -27.49999
+            ],
+            [
+                295.87476,
+                -61.50001
+            ],
+            [
+                48.65602,
+                -46.00003
+            ]
+        ],
+        "ISO": [
+            1600,
+            1600,
+            1600,
+            1600
+        ],
+        "size": [
+            0.057,
+            0.057,
+            0.057,
+            0.057
+        ],
+        "apertureSize": [
+            0.0025,
+            0.0025,
+            0.0025,
+            0.0025
+        ],
+        "apertureDistance": [
+            0.05,
+            0.05,
+            0.05,
+            0.05
+        ],
+        "focalDistance": [
+            3.0,
+            3.0,
+            3.0,
+            3.0
+        ]
+    },
+    "sphere": [
+        {
+            "position": [
+                0.0,
+                1.0,
+                0.0
+            ],
+            "radius": 1.0,
+            "materialID": 1,
+            "lightID": 0
+        },
+        {
+            "position": [
+                5.0,
+                1.0,
+                -1.0
+            ],
+            "radius": 1.0,
+            "materialID": 2,
+            "lightID": 0
+        },
+        {
+            "position": [
+                0.0,
+                4.0,
+                -3.0
+            ],
+            "radius": 1.0,
+            "materialID": 2,
+            "lightID": 1
+        }
+    ],
+    "plane": [
+        {
+            "position": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "materialID": 1,
+            "lightID": 0
+        }
+    ],
+    "box": [
+        {
+            "position": [
+                3.0,
+                0.75,
+                1.0
+            ],
+            "rotation": [
+                0.0,
+                58.31,
+                0.0
+            ],
+            "size": [
+                1.5,
+                1.5,
+                1.5
+            ],
+            "materialID": 1,
+            "lightID": 0
+        }
+    ],
+    "lens": [
+        {
+            "position": [
+                5.0,
+                1.2,
+                -4.0
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "radius": 1.2,
+            "focalLength": 1.0,
+            "thickness": 0.0,
+            "isConverging": true,
+            "materialID": 1,
+            "lightID": 0
+        }
+    ],
+    "cyclide": [
+        {
+            "position": [
+                -2.0,
+                1.05,
+                -3.0
+            ],
+            "rotation": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "scale": [
+                0.25,
+                0.25,
+                0.25
+            ],
+            "a": 3.36,
+            "b": -3.17,
+            "c": -1.06,
+            "d": -1.5,
+            "boundingRadius": 6.0,
+            "materialID": 5,
+            "lightID": 0
+        }
+    ],
+    "sdf": [
+        {
+            "position": [
+                2.0,
+                1.1,
+                -7.0
+            ],
+            "boundingSize": [
+                2.2,
+                2.2,
+                2.2
+            ],
+            "glsl": "// Mandelbulb 3D\r\n// http://blog.hvidtfeldts.net/index.php/2011/09/distance-estimated-3d-fractals-v-the-mandelbulb-different-de-approximations/\r\nfloat sdf(in vec3 p)\r\n{\r\n    vec3 z = p;\r\n    float r = length(z);\r\n    float dr = 1.0;\r\n\r\n    for (int i = 0; i < 6; i++) {\r\n        float invr = 1.0 / r;\r\n        r *= r;\r\n        r *= r;\r\n        r *= r;\r\n\r\n        // Differentiate f_n(c) w.r.t c\r\n        // Scalar Derivative\r\n        dr = 8.0 * r * invr * dr + 1.0;\r\n        float invl = inversesqrt(dot(vec2(z.x, z.z), vec2(z.x, z.z)));\r\n\r\n        // f_n(c) = f_n-1(c)^8 + c\r\n        // Using Chebyshev Polynomials\r\n        // Faster Than Inverse Trigonometric Functions\r\n        float cost = z.z * invl;\r\n        float cosp = z.y * invr;\r\n        float sint = z.x * invl;\r\n        float sinp = invr / invl;\r\n        vec2 cos1 = vec2(cost, cosp);\r\n        vec2 sin1 = vec2(sint, sinp);\r\n        vec2 cos2 = cos1 * cos1;\r\n        vec2 cos8 = fma(fma(fma(fma(vec2(128.0), cos2, vec2(-256.0)), cos2, vec2(160.0)), cos2, vec2(-32.0)), cos2, vec2(1.0));\r\n        vec2 sin8 = fma(fma(fma(vec2(128.0), cos2, vec2(-192.0)), cos2, vec2(80.0)), cos2, vec2(-8.0)) * sin1 * cos1;\r\n        z = r * vec3(sin8.x * sin8.y, cos8.y, cos8.x * sin8.y);\r\n        z += p;\r\n\r\n        // f_n(c) = f_n-1(c)^8 + c\r\n        // Using Inverse Trigonometric Functions\r\n        // For Some Reason acos Is Much Faster Than atan For Me\r\n        //float theta = 8.0 * acos(z.z * invl);\r\n        //float phi = 8.0 * acos(z.y * invr);\r\n        //z = r * vec3(sin(theta) * sin(phi), cos(phi), cos(theta) * sin(phi)) + p;\r\n        r = length(z);\r\n\r\n        // This Is Placed At Bottom Otherwise We Waste The Last Iteration Calculation\r\n        if (r > 16.0) {\r\n            break;\r\n        }\r\n    }\r\n\r\n    // DE Approximation\r\n    return 0.5 * log(r) * r / dr;\r\n}\r\n\r\nfloat sdfmaterial(in vec3 p)\r\n{\r\n    float factor = dot(p, p);\r\n    return mix(3.0, 2.0, factor / (0.8 + factor));\r\n}\r\n"
+        }
+    ],
+    "material": [
+        {
+            "reflection": {
+                "peakWavelength": 550.0,
+                "sigma": 100.0,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 470.0,
+                "sigma": 6.0,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 501.0,
+                "sigma": 7.5,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 716.0,
+                "sigma": 5.5,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 650.0,
+                "sigma": 5.0,
+                "isInvert": false
+            }
+        }
+    ],
+    "light": [
+        {
+            "emission": {
+                "temperature": 5500.0,
+                "luminosity": 12.5
+            }
+        }
+    ]
+}

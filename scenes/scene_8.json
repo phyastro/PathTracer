@@ -14,14 +14,21 @@
                 -7.9999
             ]
         ],
-        "ISO": 19050,
-        "size": 0.057,
-        "apertureSize": 0.0025,
-        "apertureDistance": 0.049,
-        "lensRadius": 0.01,
-        "lensFocalLength": 0.03,
-        "lensThickness": 0.0,
-        "lensDistance": 0.05
+        "ISO": [
+            19050
+        ],
+        "size": [
+            0.057
+        ],
+        "apertureSize": [
+            0.0025
+        ],
+        "apertureDistance": [
+            0.05
+        ],
+        "focalDistance": [
+            3.0
+        ]
     },
     "sphere": [
         {

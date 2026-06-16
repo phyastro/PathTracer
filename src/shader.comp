@@ -30,13 +30,17 @@ layout(set = 0, binding = 1, rgba32f) uniform imageBuffer texelBuffer;
 
 layout(push_constant) uniform PushConstants {
     ivec2 resolution;
+    vec2 uvCenter;
+    vec2 cameraAngle;
+    float uvSize;
     int frame;
     int currentSamples;
-    int samplesPerFrame;
+    int res;
+    int workGroupY;
+    int workGroupYSize;
     float FPS;
     float persistence;
     int pathLength;
-    vec2 cameraAngle;
     float cameraPosX;
     float cameraPosY;
     float cameraPosZ;
@@ -44,11 +48,9 @@ layout(push_constant) uniform PushConstants {
     float cameraSize;
     float apertureSize;
     float apertureDist;
-    float lensRadius;
-    float lensFocalLength;
-    float lensThickness;
-    float lensDistance;
+    float focalDistance;
     int tonemap;
+    int mode;
 };
 
 struct Ray {
@@ -125,6 +127,10 @@ struct light {
 };
 
 vec3 cameraPos = vec3(cameraPosX, cameraPosY, cameraPosZ);
+
+int D2ToD1(ivec2 coords) {
+    return coords.x + resolution.x * coords.y;
+}
 
 vec3 WaveToXYZ(in float wave) {
     // Conversion From Wavelength To XYZ Using CIEXYZ1931 Table
@@ -277,9 +283,9 @@ bool BoundingSphere(in Ray ray, in vec3 pos, in float radius2) {
 
 vec2 RayIntersectAABB(in vec3 origin, in vec3 invdir, in box object) {
     // Checks Whether The Ray Is Intersecting Given Box
-    vec3 localorigin = origin - object.pos;
-    vec3 tMin = fma(object.size, vec3(-0.5), -localorigin) * invdir;
-    vec3 tMax = fma(object.size, vec3(0.5), -localorigin) * invdir;
+    vec3 negLocalorigin = object.pos - origin;
+    vec3 tMin = fma(object.size, vec3(-0.5), negLocalorigin) * invdir;
+    vec3 tMax = fma(object.size, vec3(0.5), negLocalorigin) * invdir;
     SortMinMax(tMin, tMax);
     float t1 = max(max(tMin.x, tMin.y), tMin.z);
     float t2 = min(min(tMax.x, tMax.y), tMax.z);
@@ -548,11 +554,16 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout float 
     }
     vec3 o = ray.origin.xzy;
     vec3 d = ray.dir.xzy;
-    float a4 = dot(vec3(d.x, d.y, 10.0 * d.z), d * d * d) + 2.0 * dot(d.xyz * d.xyz, d.yzx * d.yzx);
-    float a3 = 4.0 * (dot(vec3(o.x, o.y, 10.0 * o.z), d * d * d) + dot(o * d, vec3(dot(d.yz, d.yz), dot(d.xz, d.xz), dot(d.xy, d.xy)))) + 2.0 * d.y * d.y * d.y - 6.0 * d.x * d.x * d.y;
-    float a2 = 6.0 * dot(vec3(o.x, o.y, 10.0 * o.z), o * d * d) + 2.0 * (dot(o.xy * o.xy, d.yx * d.yx) + dot(o.xz * o.xz, d.zx * d.zx) + dot(o.yz * o.yz, d.zy * d.zy)) + 8.0 * dot(o.xxy * d.xxy, o.yzz * d.yzz) + 6.0 * o.y * d.y * d.y - 6.0 * o.y * d.x * d.x - 12.0 * o.x * d.x * d.y - 12.0 * d.z * d.z;
-    float a1 = 4.0 * (dot(vec3(o.x, o.y, 10.0 * o.z) * o * o, d) + dot(o.xx * o.xx, o.yz * d.yz) + dot(o.yy * o.yy, o.xz * d.xz) + dot(o.zz * o.zz, o.xy * d.xy)) + 6.0 * o.y * o.y * d.y - 6.0 * o.x * o.x * d.y - 12.0 * o.x * o.y * d.x - 24.0 * o.z * d.z;
-    float a0 = dot(vec3(o.x, o.y, 10.0 * o.z), o * o * o) + 2.0 * dot(o.xxy * o.xxy, o.yzz * o.yzz) + 2.0 * o.y * o.y * o.y - 6.0 * o.x * o.x * o.y - 12.0 * o.z * o.z + 1.0;
+    vec3 o2 = o * o;
+    vec3 d2 = d * d;
+    vec3 o3 = o2 * o;
+    vec3 d3 = d2 * d;
+    vec3 od = o * d;
+    float a4 = dot(vec3(d.x, d.y, 10.0 * d.z), d3) + 2.0 * dot(d2.xyz, d2.yzx);
+    float a3 = 4.0 * (dot(vec3(o.x, o.y, 10.0 * o.z), d3) + dot(od, vec3(d2.y + d2.z, d2.x + d2.z, d2.x + d2.y))) + 2.0 * d3.y - 6.0 * d2.x * d.y;
+    float a2 = 6.0 * dot(vec3(o.x, o.y, 10.0 * o.z), o * d2) + 2.0 * (dot(o2.xy, d2.yx) + dot(o2.xz, d2.zx) + dot(o2.yz, d2.zy)) + 8.0 * dot(od.xxy, od.yzz) + 6.0 * o.y * d2.y - 6.0 * o.y * d2.x - 12.0 * od.x * d.y - 12.0 * d2.z;
+    float a1 = 4.0 * (dot(vec3(o.x, o.y, 10.0 * o.z) * o2, d) + dot(o2.xx, od.yz) + dot(o2.yy, od.xz) + dot(o2.zz, od.xy)) + 6.0 * o2.y * d.y - 6.0 * o2.x * d.y - 12.0 * od.x * o.y - 24.0 * od.z;
+    float a0 = dot(vec3(o.x, o.y, 10.0 * o.z), o3) + 2.0 * dot(o2.xxy, o2.yzz) + 2.0 * o3.y - 6.0 * o2.x * o.y - 12.0 * o2.z + 1.0;
 
     vec4 roots = vec4(0.0);
     bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
@@ -570,13 +581,13 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout float 
         hitdist = t;
         // Find The Normals By Calculating The Unit Gradient Of The Equation, Gradient Has Been Written Manually Through The Equations
         // Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
-        float x = o.x + d.x * t;
-        float y = o.y + d.y * t;
-        float z = o.z + d.z * t;
-        normal.x = 4.0 * x * x * x + 4.0 * x * y * y - 12.0 * x * y + 4.0 * x * z * z;
-        normal.y = 40.0 * z * z * z + 4.0 * x * x * z + 4.0 * y * y * z - 24.0 * z;
-        normal.z = 4.0 * y * y * y + 4.0 * x * x * y - 6.0 * x * x + 6.0 * y * y + 4.0 * y * z * z;
-        if ((o.x * o.x * (o.x * o.x + 2.0 * o.y * o.y - 6.0 * o.y + 2.0 * o.z * o.z) + o.y * o.y * (o.y * o.y + 2.0 * o.y + 2.0 * o.z * o.z) + o.z * o.z * (10.0 * o.z * o.z - 12.0) + 1.0) < 0.0) {
+        vec3 p = fma(d, vec3(t), o);
+        vec3 p2 = p * p;
+        vec3 p3 = p2 * p;
+        normal.x = 4.0 * p3.x + 4.0 * p.x * p2.y - 12.0 * p.x * p.y + 4.0 * p.x * p2.z;
+        normal.y = 40.0 * p3.z + 4.0 * p2.x * p.z + 4.0 * p2.y * p.z - 24.0 * p.z;
+        normal.z = 4.0 * p3.y + 4.0 * p2.x * p.y - 6.0 * p2.x + 6.0 * p2.y + 4.0 * p.y * p2.z;
+        if ((o2.x * (o2.x + 2.0 * o2.y - 6.0 * o.y + 2.0 * o2.z) + o2.y * (o2.y + 2.0 * o.y + 2.0 * o2.z) + o2.z * (10.0 * o2.z - 12.0) + 1.0) < 0.0) {
             normal *= -1.0;
         }
         normal = normalize(normal);
@@ -595,11 +606,13 @@ bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout floa
     }
     vec3 o = ray.origin.xyz;
     vec3 d = ray.dir.xyz;
-    float a4 = dot(d * d, d * d);
-    float a3 = 4.0 * dot(o, d * d * d);
-    float a2 = 6.0 * dot(o * o, d * d);
-    float a1 = 4.0 * dot(o * o * o, d);
-    float a0 = dot(o * o, o * o) - 1.0;
+    vec3 o2 = o * o;
+    vec3 d2 = d * d;
+    float a4 = dot(d2, d2);
+    float a3 = 4.0 * dot(o, d2 * d);
+    float a2 = 6.0 * dot(o2, d2);
+    float a1 = 4.0 * dot(o2 * o, d);
+    float a0 = dot(o2, o2) - 1.0;
 
     vec4 roots = vec4(0.0);
     bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
@@ -619,11 +632,11 @@ bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout floa
         // Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
         normal = fma(d, vec3(t), o);
         normal = normal * normal * normal;
-        if (dot(o * o, o * o) < 1.0) {
+        if (dot(o2, o2) < 1.0) {
             normal *= -1.0;
         }
         normal = normalize(normal);
-        materialID = 3.0;
+        materialID = 0.0;
         lightID = -1.0;
         return true;
     }
@@ -667,10 +680,10 @@ bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3
         normal.z = 4.0 * y * (term1 - 2.0 * object.b * object.b);
         float term2 = dot(o, o) + object.b * object.b - object.d * object.d;
         float term3 = object.a * o.x - object.c * object.d;
-        //if ((term2 * term2) < (4.0 * (term3 * term3 + object.b * object.b * o.y * o.y))) {
-        //    normal *= -1.0;
-        //}
-        normal = normalize(normal);
+        if ((term2 * term2) < (4.0 * (term3 * term3 + object.b * object.b * o.y * o.y))) {
+            normal *= -1.0;
+        }
+        normal = matrix * normalize(normal);
         materialID = float(object.materialID);
         lightID = float(object.lightID);
         return true;
@@ -719,7 +732,7 @@ float SDFMATERIAL(in vec3 p, in uint set1, in uint set2, in uint set3, in uint s
 }
 
 vec3 CalculateNumericalSDFNormals(in vec3 p, in uint set1, in uint set2, in uint set3, in uint set4) {
-    float epsilon = 1e-4;
+    float epsilon = 1e-6;
     vec2 h = vec2(epsilon, 0.0);
     // Normal = Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
     return normalize(vec3(
@@ -776,11 +789,11 @@ bool SearchSDF(in vec3 p, in vec3 invdir, inout vec2 tMinMax, inout uint set1, i
     return isFoundSDF;
 }
 
-bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID) {
+bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID, inout int i) {
     float t = 1e-3;
     float insT = 0.0;
     float omegaMax = 1.70;
-    float omegaSpeed = 0.20;
+    float omegaSpeed = 0.25;
     float omega = omegaMax;
     float omegaSpeedFactor = 0.0;
     float previousRadius = 0.0;
@@ -800,7 +813,7 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout flo
     }
     float k = sign(SDF(ray.origin, set1, set2, set3, set4));
 
-    for (int i = 0; i < 512; i++) {
+    for (i = 0; i < 512; i++) {
         // Calculate SDF
         float radius = SDF(p, set1, set2, set3, set4);
         // Over-Relaxation Sphere Tracing: https://erleuchtet.org/~cupe/permanent/enhanced_sphere_tracing.pdf
@@ -814,7 +827,7 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout flo
             continue;
         }
         // Minimum Distance
-        if (abs(radius) < 1e-4) {
+        if (abs(radius) < 1e-6) {
             break;
         }
         // Bounding Box Check
@@ -859,7 +872,7 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout flo
     return false;
 }
 
-float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout float lightID) {
+float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout float lightID, inout int iterations) {
     // Finds The Ray-Intersection Of Every Object In The Scene
     float hitdist = MAXDIST;
     int offset = 0;
@@ -921,7 +934,7 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
     }
     offset += 16 * int(numObjects[4]);
 
-    SphereTracing(ray, hitdist, normal, materialID, lightID);
+    SphereTracing(ray, hitdist, normal, materialID, lightID, iterations);
 
     //ray.origin -= vec3(-3.0, 1.06, -6.0);
     //SmoothCuboid(ray, hitdist, normal, materialID, lightID);
@@ -945,13 +958,13 @@ float RandomFloatPCG32(inout uint seed) {
     return float(seed) / 0xFFFFFFFFu;
 }
 
-uint GenerateSeed(in uvec2 xy, in int k) {
+uint GenerateSeed(in uvec2 xy) {
     // Actually This Is Not The Correct Way To Generate Seed
     // This Is The Correct Implementation Which Has No Overlapping:
-    /* uint seed = (resolution.x * resolution.y) * (frame - samplesPerFrame + k);  seed += xy.x + resolution.x * xy.y;*/
+    /* uint seed = (resolution.x * resolution.y) * frame;  seed += xy.x + resolution.x * xy.y;*/
     // But Because This Seed Crosses 32-Bit Limit Quickly, And Implementing In 64-Bit Makes Path Tracer Much Slower,
     // That's Why I Implemented This Trick. Even If Pixels Seed Overlap With Other Pixels Somewhere, It Won't Affect The Result
-    uint seed = uint(frame - samplesPerFrame + k);
+    uint seed = uint(frame);
     PCG32(seed);
     seed += xy.x + resolution.x * xy.y;
     return seed;
@@ -1127,6 +1140,7 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     int objectID = -1;
     int offset = 0;
     int objectOffset = 0;
+    int iterations = 0;
 
     // Iterate Over All The Spheres In The Scene
     for (int i = 0; i < numObjects[0]; i++) {
@@ -1200,7 +1214,7 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     offset += 16 * int(numObjects[4]);
     objectOffset += int(numObjects[4]);
 
-    if (SphereTracing(ray, hitdist, normal, materialID, lightID)) {
+    if (SphereTracing(ray, hitdist, normal, materialID, lightID, iterations)) {
         objectID = -1;
     }
 
@@ -1261,7 +1275,7 @@ int SampleRandomLightSource(inout uint seed, inout float boundingRadius, inout v
     randomLightID -= int(numObjects[2]);
     offset += 11 * int(numObjects[2]);
 
-    if (randomLightID < int(numObjects[2])) {
+    if (randomLightID < int(numObjects[3])) {
         lens object;
         UnpackLens(object, randomLightID, offset);
         boundingRadius = sqrt((object.radius * object.radius) + (0.25 * object.thickness * object.thickness));
@@ -1272,7 +1286,7 @@ int SampleRandomLightSource(inout uint seed, inout float boundingRadius, inout v
     randomLightID -= int(numObjects[3]);
     offset += 12 * int(numObjects[3]);
 
-    if (randomLightID < int(numObjects[3])) {
+    if (randomLightID < int(numObjects[4])) {
         cyclide object;
         UnpackCyclide(object, randomLightID, offset);
         boundingRadius = sqrt(object.brad);
@@ -1342,13 +1356,14 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
     return vec4(0.0);
 }
 
-vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, in int path, inout float MISBRDFWeight, inout bool isTerminate) {
+vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBRDFWeight, inout bool isTerminate) {
     // Traces A Ray Along The Given Origin And Direction Then Calculates Light Interactions
     vec4 radiance = vec4(0.0);
     vec3 normal = vec3(0.0);
     float materialID = 0.0;
     float lightID = -1.0;
-    float hitdist = Intersection(inRay, normal, materialID, lightID);
+    int iterations = 0;
+    float hitdist = Intersection(inRay, normal, materialID, lightID, iterations);
     material mat;
     light lt;
     GetMaterialMix(mat, materialID);
@@ -1398,7 +1413,7 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
     float MISBRDFWeight = 1.0;
     bool isTerminate = false;
     for (int i = 0; i < pathLength; i++) {
-        radiance += TraceRay(l, rayradiance, ray, seed, i, MISBRDFWeight, isTerminate);
+        radiance += TraceRay(l, rayradiance, ray, seed, MISBRDFWeight, isTerminate);
         if (isTerminate) {
             break;
         }
@@ -1406,6 +1421,7 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
     return radiance;
 }
 
+/*
 void TracePathLens(in float l, inout Ray ray, in vec3 forwardDir) {
     // Trace The Path Through The BiConvex Lens
     lens object;
@@ -1442,39 +1458,98 @@ void TracePathLens(in float l, inout Ray ray, in vec3 forwardDir) {
         ray.dir = refract(ray.dir, normal, n12);
     }
 }
+*/
 
-vec3 Scene(in uvec2 xy, in vec2 uv, in int k) {
-    uint seed = GenerateSeed(xy, k);
+vec3 Scene(in uvec2 xy, in vec2 uv) {
+    vec3 color = vec3(0.0);
+    // Generate Seed
+    uint seed = GenerateSeed(xy);
     // SSAA
     uv += vec2(2.0 * RandomFloatPCG32(seed) - 0.5, 2.0 * RandomFloatPCG32(seed) - 0.5) / resolution;
 
-    // This Is A Simple Camera Made Up Of A BiConvex Lens And An Aperture
+    //uv *= uvSize;
+    //uv += uvCenter;
+
     // Ray Originates From The Pixel Of Camera Sensor
     // Then Passes Through The Area Of Aperture
-    // Then It Passes Through A BiConvex Lens
+    // Then It Passes Through A Virtual Thin Lens
+    // Such That It Gets Focused At Focal Plane
     Ray ray;
     mat3 matrix = RotationMatrix(vec3(cameraAngle, 0.0));
     uv *= -cameraSize * 0.5;
     // Position Of Each Pixel On Sensor As Ray Origin
     ray.origin = cameraPos + (vec3(uv, 0.0) * matrix);
-    // Generates Random Point On Aperture
-    vec3 pointOnAperture = cameraPos + (vec3(0.5 * apertureSize * SampleUniformUnitDisk(seed), apertureDist) * matrix);
-    // Compute Random Direction Which Passes Through The Area Of Aperture From Camera Sensor
-    ray.dir = normalize(pointOnAperture - ray.origin);
-    // Forward Direction For The Camera
-    vec3 forwardDir = vec3(matrix[0][2], matrix[1][2], matrix[2][2]);
-    //ray.dir = normalize(vec3(-uv.x, -uv.y, 0.05)) * matrix;
+    // Point On Middle Of Aperture
+    vec3 pointOnMidAperture = cameraPos + (vec3(0.0, 0.0, apertureDist) * matrix);
 
-    vec3 color = vec3(0.0);
-    float l_h = SampleHeroWavelength(360.0, 800.0, seed);
-    // Trace Ray Through The Lens
-    TracePathLens(l_h, ray, forwardDir);
-    vec4 l = SampleWavelengths(l_h);
-    // Reciprocal Of Number Of Wavelengths Per Ray
-    float invNuml = 0.25;
-    // Trace Path In The Scene
-    vec4 radiance = TracePath(l, ray, seed);
-    color += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
+    if (mode == 0) {
+        // Bloom
+        // By Using Depth Of Field As Bloom Buffer
+        float x = 0.0;
+        float factor = 0.7;
+        float size = apertureSize;
+        bool bloom = RandomFloatPCG32(seed) < 0.20;
+        if (bloom) {
+            x = RandomFloatPCG32(seed);
+            size = 0.004 * ((1.0 / (1.0 - log(1.0 + x))) - 1.0);
+            factor = 3.0;
+        }
+
+        // Generates Random Point On Aperture
+        vec3 pointOnAperture = cameraPos + (vec3(0.5 * size * SampleUniformUnitDisk(seed), apertureDist) * matrix);
+        if (bloom) {
+            // Compute Random Direction Which Passes Through The Area Of Aperture From Camera Sensor
+            ray.dir = normalize(pointOnAperture - ray.origin);
+        } else {
+            // Compute Random Direction Which Passes Through The Area Of Aperture And Gets Focused At Focal Plane
+            vec3 pointOnFocalPlane = pointOnMidAperture + (focalDistance * (pointOnMidAperture - ray.origin) / apertureDist);
+            ray.origin = pointOnAperture;
+            ray.dir = normalize(pointOnFocalPlane - pointOnAperture);
+        }
+
+        // Use HeroWavelength To Get Rid Of Color Noise
+        // Using 4 Sub-Samples For A Single Sample
+        float l_h = SampleHeroWavelength(360.0, 800.0, seed);
+        vec4 l = SampleWavelengths(l_h);
+        // Reciprocal Of Number Of Wavelengths Per Ray
+        float invNuml = 0.25;
+        // Trace Path In The Scene
+        vec4 radiance = TracePath(l, ray, seed);
+        color += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
+        color *= factor;
+    } else {
+        ray.dir = normalize(pointOnMidAperture - ray.origin);
+        // Forward Direction For The Camera
+        vec3 forwardDir = vec3(matrix[0][2], matrix[1][2], matrix[2][2]);
+
+        vec3 normal = vec3(0.0);
+        float materialID = 0.0;
+        float lightID = -1.0;
+        int iterations = 0;
+        float hitdist = Intersection(ray, normal, materialID, lightID, iterations);
+
+        if (mode == 1) {
+            color = vec3(max(dot(normal, -forwardDir), 0.0));
+        }
+
+        if (mode == 2) {
+            color = 0.05 * vec3(hitdist);
+        }
+
+        if (mode == 3) {
+            color = fma(normal, vec3(0.5), vec3(0.5));
+        }
+
+        if (mode == 4) {
+            if (iterations < 65) {
+                color = mix(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), 2.0 * min(iterations / 128.0, 0.5));
+            }
+            if (iterations > 64) {
+                color = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 2.0 * (min(max(iterations / 128.0, 0.5), 1.0) - 0.5));
+            }
+        }
+    }
+
     // Don't Include NaN Values
     if (color.x != color.x) {
         return vec3(0.0);
@@ -1497,37 +1572,46 @@ void Accumulate(in vec3 inColor, inout vec3 outColor) {
     // Then We Get, x^numFrames = 2^(-8) Where x Is Multiply Constant
     // Also We Know That, numFrames = FPS * time(The Amount Of Time Will Be Needed To Reach 1/256)
     // Therefore, x = 2^(-8 / (FPS*time))
-    if ((currentSamples == samplesPerFrame) && (frame > samplesPerFrame)) {
+    if (workGroupY < 0) {
         float weight = pow(2.0, -8.0 / (FPS * persistence));
         outColor = ((1.0 - weight) * outColor) + (weight * inColor);
     } else {
-        int unitSamples = currentSamples / samplesPerFrame;
-        outColor = ((unitSamples - 1) * inColor + outColor) / unitSamples;
+        outColor = ((currentSamples - 1) * inColor + outColor) / currentSamples;
     }
 }
 
-vec3 Rendering(in vec3 inColor) {
-    uvec2 xy = uvec2(gl_GlobalInvocationID.x, resolution.y - gl_GlobalInvocationID.y);
+vec3 Rendering(in vec3 inColor, in uvec2 globalInvocationID) {
+    uvec2 xy = uvec2(globalInvocationID.x, resolution.y - globalInvocationID.y);
     vec2 uv = ((2.0 * vec2(xy) - resolution) / resolution.y);
 
     vec3 outColor = vec3(0.0);
-    for (int i = 0; i < samplesPerFrame; i++) {
-        outColor += Scene(xy, uv, i);
+    outColor += Scene(xy, uv);
+    if (mode == 0) {
+        // Simulate Exposure Variance Depending On Aperture Size And ISO
+        outColor *= 6.25 * 1e-6 * ISO;
     }
-    outColor /= samplesPerFrame;
-    // Simulate Exposure Variance Depending On Aperture Size And ISO
-    outColor *= apertureSize * apertureSize * ISO;
     Accumulate(inColor, outColor);
 
     return outColor;
 }
 
 void main() {
-    if ((gl_GlobalInvocationID.x > resolution.x) || (gl_GlobalInvocationID.y > resolution.y)) {
+    int offset = 0;
+    if (currentSamples > 0) {
+        offset = 16 * workGroupYSize * workGroupY;
+    }
+    ivec2 globalInvocationID = ivec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y + offset);
+    if ((globalInvocationID.x >= resolution.x) || (globalInvocationID.y >= resolution.y)) {
         return;
     }
-    int coords = int(gl_GlobalInvocationID.x) + resolution.x * int(gl_GlobalInvocationID.y);
-    vec4 rendererColor = imageLoad(texelBuffer, coords);
-    rendererColor = vec4(Rendering(rendererColor.xyz), 1.0);
-    imageStore(texelBuffer, coords, rendererColor);
+    ivec2 xy = ivec2(globalInvocationID.x, globalInvocationID.y);
+    ivec2 newxy = ivec2(ivec2(globalInvocationID.x, globalInvocationID.y) / res) * res;
+    int coords = D2ToD1(xy);
+    int newCoords = D2ToD1(newxy);
+
+    if (coords == newCoords) {
+        vec4 rendererColor = imageLoad(texelBuffer, newCoords);
+        rendererColor = vec4(Rendering(rendererColor.xyz, globalInvocationID), 1.0);
+        imageStore(texelBuffer, coords, rendererColor);
+    }
 }

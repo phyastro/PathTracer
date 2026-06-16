@@ -26,6 +26,7 @@
 #include <fstream>
 #include <array>
 #include <cmath>
+#include <windows.h>
 
 const unsigned int WIDTH = 1280;
 const unsigned int HEIGHT = 720;
@@ -173,15 +174,7 @@ struct Camera {
 	float size;
 	float apertureSize;
 	float apertureDist;
-	float lensRadius;
-	float lensFocalLength;
-	float lensThickness;
-	float lensDistance;
-};
-
-struct CameraShot {
-    glm::vec3 pos;
-    glm::vec2 angle;
+	float focalDistance;
 };
 
 struct UniformBufferObject {
@@ -196,13 +189,17 @@ struct UniformBufferObject {
 
 struct PushConstantValues {
 	glm::ivec2 resolution;
+	glm::vec2 uvCenter;
+	glm::vec2 cameraAngle;
+	float uvSize;
 	int frame;
 	int currentSamples;
-	int samplesPerFrame;
+	int res;
+	int workGroupY;
+	int workGroupYSize;
 	float FPS;
 	float persistence;
 	int pathLength;
-	glm::vec2 cameraAngle;
 	float cameraPosX;
 	float cameraPosY;
 	float cameraPosZ;
@@ -210,11 +207,9 @@ struct PushConstantValues {
 	float cameraSize;
 	float apertureSize;
 	float apertureDist;
-	float lensRadius;
-	float lensFocalLength;
-	float lensThickness;
-	float lensDistance;
+	float focalDistance;
 	int tonemap;
+	int mode;
 };
 
 const std::vector<const char*> validationLayers = {
@@ -933,13 +928,29 @@ void SavePPM(const std::string& filename, int width, int height, char* data) {
 }
 
 double RoundDecimal(double number, double precision) {
-	if (number >= 0.0) {
-		number = static_cast<int>(number * precision + 0.5);
-	} else {
-		number = static_cast<int>(number * precision - 0.5);
+    int Number = static_cast<int>(abs(number) * precision + 0.5);
+	if (number < 0.0) {
+	    Number = -Number;
 	}
 
-	return number / precision;
+	return (double)Number / precision;
+}
+
+double RoundSignificant(double number, double precision) {
+    return RoundDecimal(number * pow(10.0, -1.0 - floor(log10(abs(number)))), precision) * pow(10.0, 1.0 + floor(log10(abs(number))));
+}
+
+float RoundDecimal(float number, float precision) {
+    int Number = static_cast<int>(abs(number) * precision + 0.5);
+	if (number < 0.0) {
+	    Number = -Number;
+	}
+
+	return (double)Number / precision;
+}
+
+float RoundSignificant(float number, float precision) {
+    return RoundDecimal(number * pow(10.0f, -1.0f - floor(log10(abs(number)))), precision) * pow(10.0f, 1.0f + floor(log10(abs(number))));
 }
 
 bool IsInRange(int x, int a, int b) {
@@ -1085,8 +1096,9 @@ public:
     }
 private:
     GLFWwindow* window;
-	int W = WIDTH;
-	int H = HEIGHT;
+	int resolution[2] = {WIDTH, HEIGHT};
+	float uvCenter[2] = {0.0f, 0.0f};
+	float uvSize = 1.0;
 	bool VSync = false;
 
 	VkInstance instance;
@@ -1154,6 +1166,7 @@ private:
 	ImGuiIO* io;
 
 	bool isWindowMinimized = false;
+	bool isWindowResize = false;
 	bool isVSyncChanged = false;
 	bool isCameraLocked = false;
 	bool isReset = false;
@@ -1161,28 +1174,36 @@ private:
 	bool isRecompile = false;
 
 	uint32_t currentFrame = 0;
-	int samplesPerFrame = 1;
 	int frame = 0;
 	int currentSamples = 0;
+	int res = 1;
+	int workGroupY = -1;
+	int workGroupYSize = (int)std::ceil(resolution[1] / 16.0);
+	int prevWorkGroupYSize = workGroupYSize;
+	int totalWorkGroupY = (int)std::ceil(resolution[1] / (16.0 * workGroupYSize));
 	int numSamples = 1000;
 	float frameTime = 0.0166f;
+	float renderTime = 0.0166f;
 	float minFrameTime = MINFRAMETIME;
 	int cameraShotIndex = 1;
+	float cameraSpeed = 1.0f;
 
 	float persistence = 0.0625f;
 	int pathLength = 5;
 	int tonemap = TONEMAP;
+	int mode = 0;
 
-
+	std::string sceneName;
 	nlohmann::ordered_json scene;
 	bool isLoadScene = false;
 	bool isSaveScene = false;
 	bool isLoadSDF = false;
 	bool isSaveSDF = false;
+	bool isLoadRender = false;
 	bool isSaveRender = false;
 
 	Camera camera{};
-	std::vector<CameraShot> cameraShots;
+	std::vector<Camera> cameraShots;
 	std::vector<sphere> spheres;
 	std::vector<plane> planes;
 	std::vector<box> boxes;
@@ -1211,7 +1232,7 @@ private:
 			glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
 		}
 
-		window = glfwCreateWindow(W, H, "Path Tracer", nullptr, nullptr);
+		window = glfwCreateWindow(resolution[0], resolution[1], "Path Tracer", nullptr, nullptr);
 
 		GLFWmonitor* monitor = glfwGetPrimaryMonitor();
 		int monitorX = 0;
@@ -1221,7 +1242,7 @@ private:
 
 		glfwGetMonitorWorkarea(monitor, &monitorX, &monitorY, &monitorWidth, &monitorHeight);
 
-		glfwSetWindowPos(window, monitorX + (monitorWidth - W) / 2, monitorY + (monitorHeight - H) / 2);
+		glfwSetWindowPos(window, monitorX + (monitorWidth - resolution[0]) / 2, monitorY + (monitorHeight - resolution[1]) / 2);
     }
 
 	bool CheckValidationLayerSupport() {
@@ -1610,14 +1631,14 @@ private:
 
 	VkExtent2D ChooseSwapExtent(const VkSurfaceCapabilitiesKHR& capabilities) {
 		if (capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max()) {
-			W = capabilities.currentExtent.width;
-			H = capabilities.currentExtent.height;
+			resolution[0] = capabilities.currentExtent.width;
+			resolution[1] = capabilities.currentExtent.height;
 			return capabilities.currentExtent;
 		} else {
-			glfwGetWindowSize(window, &W, &H);
+			glfwGetWindowSize(window, &resolution[0], &resolution[1]);
 			VkExtent2D actualExtent = {
-				static_cast<uint32_t>(W),
-				static_cast<uint32_t>(H)
+				static_cast<uint32_t>(resolution[0]),
+				static_cast<uint32_t>(resolution[1])
 			};
 			actualExtent.width = std::clamp(actualExtent.width,
 				capabilities.minImageExtent.width,
@@ -2248,7 +2269,7 @@ private:
 	}
 
 	void CreateTexelBuffer() {
-		VkDeviceSize bufferSize = W * H * 4 * 4;
+		VkDeviceSize bufferSize = resolution[0] * resolution[1] * 4 * 4;
 
 		CreateBuffer(bufferSize, VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT,
 		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, texelBuffer, texelBufferMemory);
@@ -2281,8 +2302,8 @@ private:
 			createInfo.renderPass = renderPass;
 			createInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
 			createInfo.pAttachments = attachments.data();
-			createInfo.width = static_cast<uint32_t>(W);
-			createInfo.height = static_cast<uint32_t>(H);
+			createInfo.width = static_cast<uint32_t>(resolution[0]);
+			createInfo.height = static_cast<uint32_t>(resolution[1]);
 			createInfo.layers = 1;
 
 			if (vkCreateFramebuffer(device, &createInfo, nullptr, &framebuffers[i]) != VK_SUCCESS) {
@@ -2333,7 +2354,7 @@ private:
 			VkDescriptorBufferInfo texelBufferInfo{};
 			texelBufferInfo.buffer = texelBuffer;
 			texelBufferInfo.offset = 0;
-			texelBufferInfo.range = W * H * 4 * 4;
+			texelBufferInfo.range = resolution[0] * resolution[1] * 4 * 4;
 
 			descriptorWrite[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 			descriptorWrite[1].dstSet = descriptorSets[i];
@@ -2570,7 +2591,8 @@ private:
 	}
 
 	void DefaultScene() {
-		scene = nlohmann::ordered_json::parse(ReadFile("../scenes/scene0.json"));
+		scene = nlohmann::ordered_json::parse(ReadFile("../scenes/scene_0.json"));
+		sceneName = "scene_0";
 	}
 
 	void UpdateFromJSON() {
@@ -2582,30 +2604,19 @@ private:
 
     		cameraShots[i].angle.x = scene["camera"]["angle"][i][0];
     		cameraShots[i].angle.y = scene["camera"]["angle"][i][1];
+
+    		cameraShots[i].ISO = scene["camera"]["ISO"][i];
+
+    		cameraShots[i].size = scene["camera"]["size"][i];
+
+    		cameraShots[i].apertureSize = scene["camera"]["apertureSize"][i];
+
+    		cameraShots[i].apertureDist = scene["camera"]["apertureDistance"][i];
+
+    		cameraShots[i].focalDistance = scene["camera"]["focalDistance"][i];
 		}
 
-		camera.pos.x = cameraShots[cameraShotIndex - 1].pos.x;
-		camera.pos.y = cameraShots[cameraShotIndex - 1].pos.y;
-		camera.pos.z = cameraShots[cameraShotIndex - 1].pos.z;
-
-		camera.angle.x = cameraShots[cameraShotIndex - 1].angle.x;
-		camera.angle.y = cameraShots[cameraShotIndex - 1].angle.y;
-
-		camera.ISO = scene["camera"]["ISO"];
-
-		camera.size = scene["camera"]["size"];
-
-		camera.apertureSize = scene["camera"]["apertureSize"];
-
-		camera.apertureDist = scene["camera"]["apertureDistance"];
-
-		camera.lensRadius = scene["camera"]["lensRadius"];
-
-		camera.lensFocalLength = scene["camera"]["lensFocalLength"];
-
-		camera.lensThickness = scene["camera"]["lensThickness"];
-
-		camera.lensDistance = scene["camera"]["lensDistance"];
+		camera = cameraShots[cameraShotIndex - 1];
 
 		spheres.resize(scene["sphere"].size());
 		for (size_t i = 0; i < spheres.size(); i++) {
@@ -2733,23 +2744,17 @@ private:
 
     		scene["camera"]["angle"][i][0] = RoundDecimal((double)cameraShots[i].angle.x, 1e5);
     		scene["camera"]["angle"][i][1] = RoundDecimal((double)cameraShots[i].angle.y, 1e5);
+
+		    scene["camera"]["ISO"][i] = cameraShots[i].ISO;
+
+			scene["camera"]["size"][i] = RoundDecimal((double)cameraShots[i].size, 1e5);
+
+			scene["camera"]["apertureSize"][i] = RoundDecimal((double)cameraShots[i].apertureSize, 1e5);
+
+			scene["camera"]["apertureDistance"][i] = RoundDecimal((double)cameraShots[i].apertureDist, 1e5);
+
+			scene["camera"]["focalDistance"][i] = RoundDecimal((double)cameraShots[i].focalDistance, 1e5);
 		}
-
-		scene["camera"]["ISO"] = camera.ISO;
-
-		scene["camera"]["size"] = RoundDecimal((double)camera.size, 1e5);
-
-		scene["camera"]["apertureSize"] = RoundDecimal((double)camera.apertureSize, 1e5);
-
-		scene["camera"]["apertureDistance"] = RoundDecimal((double)camera.apertureDist, 1e5);
-
-		scene["camera"]["lensRadius"] = RoundDecimal((double)camera.lensRadius, 1e5);
-
-		scene["camera"]["lensFocalLength"] = RoundDecimal((double)camera.lensFocalLength, 1e5);
-
-		scene["camera"]["lensThickness"] = RoundDecimal((double)camera.lensThickness, 1e5);
-
-		scene["camera"]["lensDistance"] = RoundDecimal((double)camera.lensDistance, 1e5);
 
 		for (size_t i = 0; i < spheres.size(); i++) {
 			scene["sphere"][i]["position"][0] = RoundDecimal((double)spheres[i].pos[0], 1e5);
@@ -2861,7 +2866,7 @@ private:
 		glfwPollEvents();
 
 		if (!isCameraLocked) {
-			glm::vec2 cursorPos1 = glm::vec2((float)(ImGui::GetMousePos().x) / (float)W, (float)(H - ImGui::GetMousePos().y) / (float)H);
+			glm::vec2 cursorPos1 = glm::vec2((float)(ImGui::GetMousePos().x) / (float)resolution[0], (float)(resolution[1] - ImGui::GetMousePos().y) / (float)resolution[1]);
 
 			if (!isImGuiWindowFocused) {
 				if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -2929,7 +2934,7 @@ private:
 		}
 	}
 
-	void ImGuiRender(std::vector<float>& framesGraph) {
+	void ImGuiRender(std::vector<float>& framesGraph, std::vector<float>& rendersGraph) {
 		static sphere newSphere = { { 0.0f, 0.0f, 0.0f }, 1.0f, 1, 0 };
 		static plane newPlane = { { 0.0f, 0.0f, 0.0f }, 1, 0 };
 		static box newBox = { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 1.0f, 1.0f, 1.0f }, 1, 0 };
@@ -2959,22 +2964,42 @@ float sdfmaterial(in vec3 p)
 
 		{
 			ImGui::Begin("Scene", NULL, WinFlags);
-			ImGui::SetWindowPos(ImVec2(W - ImGui::GetWindowWidth(), 0));
-			ImGui::Text("Render Time: %0.3f ms (%0.1f FPS)", 1000.0f * frameTime, 1.0f / frameTime);
+			ImGui::SetWindowPos(ImVec2(resolution[0] - ImGui::GetWindowWidth(), 0));
+			ImGui::Text("Frame Time: %0.3f ms (%0.1f FPS)", 1000.0f * frameTime, 1.0f / frameTime);
 			ImGui::PlotLines("", framesGraph.data(), (int)framesGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303, 100));
-			ImGui::Text("Resolution: (%i, %i) px", W, H);
-			ImGui::Text("Samples: %i", currentSamples);
+			ImGui::Text("Render Time: %0.3f ms (%0.1f FPS)", 1000.0f * renderTime, 1.0f / renderTime);
+			ImGui::PlotLines("", rendersGraph.data(), (int)rendersGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303, 100));
+			ImGui::Text("Frame: %i", frame);
+			ImGui::Text("Current Sample: %i", currentSamples);
 			ImGui::Text("Camera Angle: (%0.3f, %0.3f)", camera.angle.x, camera.angle.y);
 			ImGui::Text("Camera Pos: (%0.3f, %0.3f, %0.3f)", camera.pos.x, camera.pos.y, camera.pos.z);
+			ImGui::DragFloat("Camera Speed", &cameraSpeed, 0.02f, 0.0f, 1e7f, "%0.5f");
+			isWindowResize |= ImGui::DragInt2("Window Width", resolution, 0.5f, 512, 8192);
+			if (resolution[0] < 256) {
+			    resolution[0] = 256;
+			}
+			if (resolution[1] < 256) {
+			    resolution[1] = 256;
+			}
+			isReset |= ImGui::DragFloat2("UV Center", uvCenter, 0.005f, -1.0f, 1.0f);
+			isReset |= ImGui::DragFloat("UV Size", &uvSize, 0.005f, 0.0f, 1.0f);
+			isReset |= ImGui::DragInt("Mode", &mode, 0.02f, 0, 4);
 			isVSyncChanged = ImGui::Checkbox("VSync", &VSync);
 			ImGui::Checkbox("Lock Camera", &isCameraLocked);
-			ImGui::DragFloat("Min Latency", &minFrameTime, 1.0f, 0.0f, 1e7f);
-			isReset |= ImGui::DragInt("Samples/Frame", &samplesPerFrame, 0.02f, 1, 100);
-			isReset |= ImGui::DragInt("Path Length", &pathLength, 0.02f, 1, 100000);
 			isLoadScene |= ImGui::Button("Load Scene", ImVec2(303, 0));
 			isSaveScene |= ImGui::Button("Save Scene", ImVec2(303, 0));
+			isLoadRender |= ImGui::Button("Load Render", ImVec2(303, 0));
 			isSaveRender |= ImGui::Button("Save Render", ImVec2(303, 0));
 			isRecompile |= ImGui::Button("Recompile", ImVec2(303, 0));
+			ImGui::Separator();
+
+			if (ImGui::CollapsingHeader("Rendering Settings")) {
+    			ImGui::DragFloat("Min Latency", &minFrameTime, 1.0f, 0.0f, 1e7f);
+                isReset |= ImGui::DragInt("Res", &res, 0.02f, 1, 16);
+    			isReset |= ImGui::DragInt("Path Length", &pathLength, 0.02f, 1, 100000);
+    			ImGui::DragInt("WorkGroupSize", &prevWorkGroupYSize, 0.02f, 1, (int)std::ceil(resolution[1] / 16.0));
+			}
+
 			ImGui::Separator();
 
 			if (ImGui::CollapsingHeader("Post Processing")) {
@@ -3002,16 +3027,10 @@ float sdfmaterial(in vec3 p)
 				isReset |= ImGui::DragInt("ISO", &camera.ISO, 50, 50, 819200);
 				isReset |= ImGui::DragFloat("Camera Size", &camera.size, 0.001f, 0.001f, 5.0f, "%0.3f");
 				isReset |= ImGui::DragFloat("Aperture Size", &camera.apertureSize, 0.0001f, 0.0001f, 10.0f, "%0.4f");
-				isReset |= ImGui::DragFloat("Aperture Dist", &camera.apertureDist, 0.001f, 0.001f, camera.lensDistance, "%0.3f");
+				isReset |= ImGui::DragFloat("Aperture Dist", &camera.apertureDist, 0.001f, 0.001f, 10.0f, "%0.3f");
+				isReset |= ImGui::DragFloat("Focal Distance", &camera.focalDistance, 0.0005f, 0.0005f, 10.0f, "%0.4f");
 				float fov = 2.0f * glm::degrees(::atan(0.5f * camera.size / camera.apertureDist));
 				ImGui::Text("FOV: %0.0f", fov);
-				ImGui::Separator();
-
-				ImGui::Text("Lens");
-				isReset |= ImGui::DragFloat("Radius", &camera.lensRadius, 0.0005f, 0.0005f, 10.0f, "%0.4f");
-				isReset |= ImGui::DragFloat("Focal Length", &camera.lensFocalLength, 0.0005f, 0.0005f, 10.0f, "%0.4f");
-				isReset |= ImGui::DragFloat("Thickness", &camera.lensThickness, 0.0005f, 0.0f, 1.0f, "%0.4f");
-				isReset |= ImGui::DragFloat("Distance", &camera.lensDistance, 0.001f, 0.001f, 100.0f, "%0.3f");
 			}
 			ImGui::Separator();
 
@@ -3029,16 +3048,19 @@ float sdfmaterial(in vec3 p)
 			    if (ImGui::Button("Load Camera Shot", ImVec2(303, 0))) {
 					if (numShots > 0) {
     					isReset = true;
-    					camera.pos = cameraShots[shotSelection].pos;
-    					camera.angle = cameraShots[shotSelection].angle;
+    					camera = cameraShots[shotSelection];
+                        cameraShotIndex = shotSelection + 1;
 					}
 				}
 
+				if (ImGui::Button("Save Camera Shot", ImVec2(303, 0))) {
+				    cameraShots[cameraShotIndex - 1] = camera;
+				}
+
 				if (ImGui::Button("Add Camera Shot", ImVec2(303, 0))) {
-				    CameraShot shot;
-					shot.pos = camera.pos;
-					shot.angle = camera.angle;
-				    cameraShots.push_back(shot);
+				    cameraShots.push_back(camera);
+					shotSelection = numShots;
+					cameraShotIndex = numShots + 1;
 				}
 
 				if (ImGui::Button("Delete Camera Shot", ImVec2(303, 0))) {
@@ -3439,10 +3461,18 @@ float sdfmaterial(in vec3 p)
 		vkFreeMemory(device, texelBufferMemory, nullptr);
 	}
 
+	void ResizeWindow() {
+        glfwSetWindowSize(window, resolution[0], resolution[1]);
+        RecreateImages();
+	}
+
 	void LoadScene() {
-		std::vector<std::string> sceneDir = pfd::open_file("Load Scene", "", {"All Files", "*"}, pfd::opt::none).result();
+		std::vector<std::string> sceneDir = pfd::open_file("Load Scene", "", {"JSON (.json)", "*.json"}, pfd::opt::none).result();
 
 		if (!sceneDir.empty()) {
+		    std::filesystem::path path(sceneDir.at(0));
+			sceneName = path.stem().string();
+
 			scene = ReadJSON(sceneDir.at(0));
 			UpdateFromJSON();
 
@@ -3463,7 +3493,9 @@ float sdfmaterial(in vec3 p)
 	}
 
 	void SaveScene() {
-		std::string sceneDir = pfd::save_file("Save Scene", "", {"All Files", "*"}, pfd::opt::force_overwrite).result();
+	    std::string sceneFullName = sceneName;
+		sceneFullName.insert(sceneFullName.size(), ".json");
+		std::string sceneDir = pfd::save_file("Save Scene", sceneFullName, {"JSON (.json)", "*.json"}, pfd::opt::force_overwrite).result();
 
 		if (!sceneDir.empty()) {
 			UpdateToJSON();
@@ -3472,7 +3504,7 @@ float sdfmaterial(in vec3 p)
 	}
 
 	void LoadSDF() {
-		std::vector<std::string> SDFDir = pfd::open_file("Load SDF", "", {"All Files", "*"}, pfd::opt::none).result();
+		std::vector<std::string> SDFDir = pfd::open_file("Load SDF", "", {"GLSL (.glsl)", "*.glsl"}, pfd::opt::none).result();
 		if (!SDFDir.empty()) {
 			sdfs[sdfSelection].glsl = ReadFile(SDFDir.at(0));
 			isRecompile = true;
@@ -3480,7 +3512,7 @@ float sdfmaterial(in vec3 p)
 	}
 
 	void SaveSDF() {
-		std::string SDFDir = pfd::save_file("Save SDF", "", {"All Files", "*"}, pfd::opt::force_overwrite).result();
+		std::string SDFDir = pfd::save_file("Save SDF", "*.glsl", {"GLSL (.glsl)", "*.glsl"}, pfd::opt::force_overwrite).result();
 
 		if (!SDFDir.empty()) {
 			std::cout << sdfs[sdfSelection].glsl << std::endl;
@@ -3488,17 +3520,83 @@ float sdfmaterial(in vec3 p)
 		}
 	}
 
-	void SaveRender() {
-	    std::string renderDir = pfd::save_file("Save Render", "", {"PPM", "*.ppm"}, pfd::opt::force_overwrite).result();
+	void LoadRenderData() {
+    	std::vector<std::string> renderDataDir = pfd::open_file("Load Render Data", "", {"JSON (.json)", "*.json"}, pfd::opt::none).result();
 
-		if (!renderDir.empty()) {
+    	if (!renderDataDir.empty()) {
+    	    std::filesystem::path path(renderDataDir.at(0));
+
+    		nlohmann::ordered_json renderData = ReadJSON(renderDataDir.at(0));
+
+            frame = renderData["frame"];
+            currentSamples = renderData["currentSamples"];
+            workGroupY = -1;
+            pathLength = renderData["pathLength"];
+            resolution[0] = renderData["resolution"][0];
+            resolution[1] = renderData["resolution"][1];
+            uvCenter[0] = renderData["uvCenter"][0];
+            uvCenter[1] = renderData["uvCenter"][1];
+            uvSize = renderData["uvSize"];
+            camera.angle.x = renderData["camera"]["angle"][0];
+            camera.angle.y = renderData["camera"]["angle"][1];
+            camera.pos.x = renderData["camera"]["position"][0];
+            camera.pos.y = renderData["camera"]["position"][1];
+            camera.pos.z = renderData["camera"]["position"][2];
+
+            ResizeWindow();
+
             void* mappedMemory;
            	vkMapMemory(device, texelBufferMemory, 0, VK_WHOLE_SIZE, 0, &mappedMemory);
 
            	float* pixels = static_cast<float*>(mappedMemory);
-           	char* pixelsRGB = new char[W * H * 3];
 
-           	for (int i = 0; i < (W * H); i++) {
+            for (int i = 0; i < (resolution[0] * resolution[1]); i++) {
+                pixels[4*i] = renderData["data"][i][0];
+                pixels[4*i+1] = renderData["data"][i][1];
+                pixels[4*i+2] = renderData["data"][i][2];
+            }
+
+            vkUnmapMemory(device, texelBufferMemory);
+    	}
+	}
+
+	void SaveRender() {
+	    std::string PPMFileName = "pathtracing_";
+		PPMFileName.insert(PPMFileName.size(), sceneName);
+		PPMFileName.push_back('_');
+		PPMFileName.insert(PPMFileName.size(), std::to_string(cameraShotIndex));
+		PPMFileName.push_back('_');
+		PPMFileName.insert(PPMFileName.size(), std::to_string(currentSamples - 1));
+		PPMFileName.insert(PPMFileName.size(), ".ppm");
+
+	    std::string renderPPMDir = pfd::save_file("Save Render", PPMFileName, {"PPM (.ppm)", "*.ppm"}, pfd::opt::force_overwrite).result();
+		std::filesystem::path path(renderPPMDir);
+        path.replace_extension(".json");
+        std::string renderDataDir = path.string();
+
+		if (!renderPPMDir.empty()) {
+            void* mappedMemory;
+           	vkMapMemory(device, texelBufferMemory, 0, VK_WHOLE_SIZE, 0, &mappedMemory);
+
+           	float* pixels = static_cast<float*>(mappedMemory);
+           	char* pixelsRGB = new char[resolution[0] * resolution[1] * 3];
+            nlohmann::ordered_json renderData = nlohmann::ordered_json();
+
+            renderData["frame"] = frame - 1;
+            renderData["currentSamples"] = currentSamples - 1;
+            renderData["pathLength"] = pathLength;
+            renderData["resolution"][0] = resolution[0];
+            renderData["resolution"][1] = resolution[1];
+            renderData["uvCenter"][0] = uvCenter[0];
+            renderData["uvCenter"][1] = uvCenter[1];
+            renderData["uvSize"] = uvSize;
+            renderData["camera"]["angle"][0] = camera.angle.x;
+            renderData["camera"]["angle"][1] = camera.angle.y;
+            renderData["camera"]["position"][0] = camera.pos.x;
+            renderData["camera"]["position"][1] = camera.pos.y;
+            renderData["camera"]["position"][2] = camera.pos.z;
+
+           	for (int i = 0; i < (resolution[0] * resolution[1]); i++) {
                 glm::vec3 inColor = glm::vec3(pixels[4*i], pixels[4*i+1], pixels[4*i+2]);
                 inColor = IlluminantEToD65(inColor);
                 inColor = glm::max(XYZToRGB(inColor), glm::vec3(0.0));
@@ -3508,9 +3606,14 @@ float sdfmaterial(in vec3 p)
           		pixelsRGB[3*i] = (char)(inColor.x * 255.0);
           		pixelsRGB[3*i+1] = (char)(inColor.y * 255.0);
           		pixelsRGB[3*i+2] = (char)(inColor.z * 255.0);
+
+                renderData["data"][i][0] = RoundSignificant(pixels[4*i], 1e8f);
+                renderData["data"][i][1] = RoundSignificant(pixels[4*i+1], 1e8f);
+                renderData["data"][i][2] = RoundSignificant(pixels[4*i+2], 1e8f);
            	}
 
-           	SavePPM(renderDir, W, H, pixelsRGB);
+           	SavePPM(renderPPMDir, resolution[0], resolution[1], pixelsRGB);
+            SaveFile(renderDataDir, renderData.dump(4, (char)32, true));
 
            	vkUnmapMemory(device, texelBufferMemory);
            	delete[] pixelsRGB;
@@ -3530,8 +3633,8 @@ float sdfmaterial(in vec3 p)
 		VkViewport viewport{};
 		viewport.x = 0.0f;
 		viewport.y = 0.0f;
-		viewport.width = static_cast<float>(W);
-		viewport.height = static_cast<float>(H);
+		viewport.width = static_cast<float>(resolution[0]);
+		viewport.height = static_cast<float>(resolution[1]);
 		viewport.minDepth = 0.0f;
 		viewport.maxDepth = 1.0f;
 
@@ -3539,8 +3642,8 @@ float sdfmaterial(in vec3 p)
 
 		VkRect2D scissor{};
 		scissor.offset = {0, 0};
-		scissor.extent.width = static_cast<uint32_t>(W);
-		scissor.extent.height = static_cast<uint32_t>(H);
+		scissor.extent.width = static_cast<uint32_t>(resolution[0]);
+		scissor.extent.height = static_cast<uint32_t>(resolution[1]);
 
 		vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
@@ -3555,8 +3658,8 @@ float sdfmaterial(in vec3 p)
 		renderPassBeginInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
 		renderPassBeginInfo.renderPass = renderPass;
 		renderPassBeginInfo.framebuffer = framebuffers[imageIndex];
-		renderPassBeginInfo.renderArea.extent.width = static_cast<uint32_t>(W);
-		renderPassBeginInfo.renderArea.extent.height = static_cast<uint32_t>(H);
+		renderPassBeginInfo.renderArea.extent.width = static_cast<uint32_t>(resolution[0]);
+		renderPassBeginInfo.renderArea.extent.height = static_cast<uint32_t>(resolution[1]);
 		renderPassBeginInfo.renderArea.offset = {0, 0};
 		renderPassBeginInfo.clearValueCount = 0;
 		renderPassBeginInfo.pClearValues = nullptr;
@@ -3600,7 +3703,11 @@ float sdfmaterial(in vec3 p)
 
 		vkCmdPushConstants(commandBuffer, computePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pushConstant), &pushConstant);
 
-		vkCmdDispatch(commandBuffer, static_cast<uint32_t>(std::ceil(W / 16.0)), static_cast<uint32_t>(std::ceil(H / 16.0)), 1);
+		if (currentSamples == 0) {
+		    vkCmdDispatch(commandBuffer, static_cast<uint32_t>(std::ceil(resolution[0] / 16.0)), static_cast<uint32_t>(std::ceil(resolution[1] / 16.0)), 1);
+		} else {
+		    vkCmdDispatch(commandBuffer, static_cast<uint32_t>(std::ceil(resolution[0] / 16.0)), static_cast<uint32_t>(workGroupYSize), 1);
+		}
 
 		if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
 			throw std::runtime_error("Failed To Record Compute Command Buffer!");
@@ -3701,7 +3808,7 @@ float sdfmaterial(in vec3 p)
 				objectsArray.push_back((float)lenses[i].isConverging);
 				objectsArray.push_back((float)lenses[i].materialID);
 				objectsArray.push_back((float)lenses[i].lightID);
-				if (planes[i].lightID > 0) {
+				if (lenses[i].lightID > 0) {
 					lightIDs.push_back(spheres.size() + planes.size() + boxes.size() + i);
 				}
 			}
@@ -3725,7 +3832,7 @@ float sdfmaterial(in vec3 p)
 					glm::max(glm::max(cyclides[i].scale[0], cyclides[i].scale[1]), cyclides[i].scale[2])));
 				objectsArray.push_back((float)cyclides[i].materialID);
 				objectsArray.push_back((float)cyclides[i].lightID);
-				if (planes[i].lightID > 0) {
+				if (cyclides[i].lightID > 0) {
 					lightIDs.push_back(spheres.size() + planes.size() + boxes.size() + lenses.size() + i);
 				}
 			}
@@ -3811,10 +3918,14 @@ float sdfmaterial(in vec3 p)
 	}
 
 	void UpdatePushConstant() {
-		pushConstant.resolution = glm::ivec2(W, H);
+		pushConstant.resolution = glm::ivec2(resolution[0], resolution[1]);
+		pushConstant.uvCenter = glm::vec2(uvCenter[0], uvCenter[1]);
+		pushConstant.uvSize = uvSize;
 		pushConstant.frame = frame;
 		pushConstant.currentSamples = currentSamples;
-		pushConstant.samplesPerFrame = samplesPerFrame;
+		pushConstant.res = res;
+		pushConstant.workGroupY = workGroupY;
+		pushConstant.workGroupYSize = workGroupYSize;
 		pushConstant.FPS = 1.0f / frameTime;
 		pushConstant.persistence = persistence;
 		pushConstant.pathLength = pathLength;
@@ -3826,11 +3937,9 @@ float sdfmaterial(in vec3 p)
 		pushConstant.cameraSize = camera.size;
 		pushConstant.apertureSize = camera.apertureSize;
 		pushConstant.apertureDist = camera.apertureDist;
-		pushConstant.lensRadius = camera.lensRadius;
-		pushConstant.lensFocalLength = camera.lensFocalLength;
-		pushConstant.lensThickness = camera.lensThickness;
-		pushConstant.lensDistance = camera.lensDistance;
+		pushConstant.focalDistance = camera.focalDistance;
 		pushConstant.tonemap = tonemap;
+		pushConstant.mode = mode;
 	}
 
 	void RecompileComputeShaders() {
@@ -3852,13 +3961,17 @@ float sdfmaterial(in vec3 p)
 			vkWaitForFences(device, 1, &computeInFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
 		}
 
-		UpdateUniformBuffer();
-		UpdatePushConstant();
-
-		if (isSaveRender) {
+		if (isSaveRender && (workGroupY == 0)) {
+    		for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+    			vkWaitForFences(device, 1, &computeInFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
+    			currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+    		}
 		    SaveRender();
 			isSaveRender = false;
 		}
+
+		UpdateUniformBuffer();
+		UpdatePushConstant();
 
 		vkResetFences(device, 1, &computeInFlightFences[currentFrame]);
 		vkResetCommandBuffer(computeCommandBuffers[currentFrame], 0);
@@ -3898,13 +4011,14 @@ float sdfmaterial(in vec3 p)
 				RecreateImages();
 
 				if (!isWindowMinimized) {
-					frame = samplesPerFrame;
-					currentSamples = samplesPerFrame;
+					frame = 0;
+					currentSamples = 0;
+					workGroupY = -1;
+
+                    return;
 				} else {
 					isWindowMinimized = false;
 				}
-
-				return;
 			} else if ((result != VK_SUCCESS) && (result != VK_SUBOPTIMAL_KHR)) {
 				throw std::runtime_error("Failed To Acquire Swap Chain Image!");
 			}
@@ -3951,6 +4065,7 @@ float sdfmaterial(in vec3 p)
 				if (!isWindowMinimized) {
 					frame = 0;
 					currentSamples = 0;
+					workGroupY = -1;
 				} else {
 					isWindowMinimized = false;
 				}
@@ -3963,27 +4078,24 @@ float sdfmaterial(in vec3 p)
 	}
 
     void MainLoop() {
-		double start = 0;
-		double end = 0;
-		double prevEnd = 0;
+		double start = glfwGetTime();
+		double end = start;
+		double prevEnd = start;
 
 		if (OFFSCREENRENDER) {
 			std::cout << "Number Of Samples: ";
 			std::cin >> numSamples;
-			std::cout << "Number Of Samples Per Frame: ";
-			std::cin >> samplesPerFrame;
 			std::cout << "Path Length: ";
 			std::cin >> pathLength;
 			std::cout << "Camera Shot Index(1, 2, 3, ...): ";
 			std::cin >> cameraShotIndex;
-
-			start = glfwGetTime();
 		}
 
 		glm::vec2 cursorPos = glm::vec2(0.0f, 0.0f);
 		glm::vec3 deltaCamPos = glm::vec3(0.0f, 0.0f, 0.0f);
 
 		std::vector<float> framesGraph;
+		std::vector<float> rendersGraph;
 
 		if (OFFSCREENRENDER) {
 			std::vector<std::string> sceneDir = pfd::open_file("Load Scene", "", {"All Files", "*"}, pfd::opt::none).result();
@@ -4008,12 +4120,22 @@ float sdfmaterial(in vec3 p)
 
 				Sleep(minFrameTime);
 
-				deltaCamPos *= 3.0f * frameTime;
+				deltaCamPos *= 3.0f * frameTime * cameraSpeed;
 				UpdateCameraPos(camera.pos, glm::radians(camera.angle), deltaCamPos);
 
-				ImGuiRender(framesGraph);
+				ImGuiRender(framesGraph, rendersGraph);
+
+				if (isWindowResize) {
+				    ResizeWindow();
+					frame = 0;
+					currentSamples = 0;
+					workGroupY = -1;
+					isWindowResize = false;
+				}
 
 				if (isLoadScene) {
+				    shotSelection = 0;
+				    cameraShotIndex = 1;
 					LoadScene();
 					isLoadScene = false;
 				}
@@ -4033,27 +4155,54 @@ float sdfmaterial(in vec3 p)
 					isSaveSDF = false;
 				}
 
-				if (frame >= samplesPerFrame) {
+				if (frame >= 1) {
 					isReset |= isUpdateUBO;
 					isReset |= isRecompile;
 				}
+
+				if (isLoadRender) {
+				    LoadRenderData();
+					isLoadRender = false;
+				}
 			}
 
-			frame += samplesPerFrame;
-			if (isReset) {
-				currentSamples = samplesPerFrame;
-				isReset = false;
+			if (isReset || (mode != 0)) {
+			    if (currentSamples > 0) {
+					frame = 0;
+				}
+
+			    frame += 1;
+				currentSamples = 0;
+				workGroupY = -1;
+                prevEnd = end;
+                end = glfwGetTime();
+
+                if (isReset) {
+                    isReset = false;
+                }
 			} else {
-				currentSamples += samplesPerFrame;
+				workGroupY = (workGroupY + 1) % totalWorkGroupY;
+
+				if (workGroupY == 0) {
+				    if (currentSamples == 0) {
+						frame = 0;
+					}
+
+                    workGroupYSize = prevWorkGroupYSize;
+				    totalWorkGroupY = (int)std::ceil(resolution[1] / (16.0 * workGroupYSize));
+
+                    frame += 1;
+                    currentSamples += 1;
+                    prevEnd = end;
+                    end = glfwGetTime();
+				}
 			}
 
 			DrawFrame();
 
 			if (OFFSCREENRENDER) {
-				prevEnd = end;
-				end = glfwGetTime();
 				double dtime = end - prevEnd;
-				double speed = (double)samplesPerFrame / dtime;
+				double speed = 1.0 / dtime;
 				double timeElapsed = end - start;
 				double progress = (double)currentSamples / (double)numSamples;
 				int percentage = (int)(100.0 * progress);
@@ -4077,11 +4226,17 @@ float sdfmaterial(in vec3 p)
 
 			if (!OFFSCREENRENDER) {
 				frameTime = io->DeltaTime;
+				renderTime = (float)(end - prevEnd);
 
 				if (framesGraph.size() >= 100) {
 					framesGraph.erase(framesGraph.begin());
 				}
 				framesGraph.push_back(1000.0f * frameTime);
+
+				if (rendersGraph.size() >= 100) {
+				    rendersGraph.erase(rendersGraph.begin());
+				}
+				rendersGraph.push_back(1000.0f * renderTime);
 			}
         }
 

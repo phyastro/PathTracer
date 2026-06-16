@@ -1,6 +1,6 @@
 {
     "camera": {
-        "numShots": 5,
+        "numShots": 3,
         "position": [
             [
                 6.332,
@@ -8,24 +8,14 @@
                 3.14
             ],
             [
-                2.42391,
-                2.91682,
-                -2.40064
+                3.22832,
+                4.20897,
+                -9.47231
             ],
             [
-                0.61055,
-                3.58956,
-                -0.58295
-            ],
-            [
-                0.34909,
-                2.10183,
-                -0.33625
-            ],
-            [
-                -0.69029,
-                2.49023,
-                -0.21211
+                6.87775,
+                4.7334,
+                -8.63131
             ]
         ],
         "angle": [
@@ -34,32 +24,51 @@
                 -31.512
             ],
             [
-                314.53043,
-                -32.01199
+                352.78058,
+                -21.51199
             ],
             [
-                313.12424,
-                -69.99995
-            ],
-            [
-                315.09302,
-                -26.99995
-            ],
-            [
-                80.24936,
-                -43.50002
+                324.09308,
+                -30.01198
             ]
         ],
-        "ISO": 1600,
-        "size": 0.057,
-        "apertureSize": 0.0025,
-        "apertureDistance": 0.049,
-        "lensRadius": 0.01,
-        "lensFocalLength": 0.03,
-        "lensThickness": 0.0,
-        "lensDistance": 0.05
+        "ISO": [
+            1600,
+            1600,
+            1600
+        ],
+        "size": [
+            0.057,
+            0.057,
+            0.057
+        ],
+        "apertureSize": [
+            0.15,
+            0.0025,
+            0.0025
+        ],
+        "apertureDistance": [
+            0.05,
+            0.05,
+            0.05
+        ],
+        "focalDistance": [
+            6.0,
+            10.0,
+            9.0
+        ]
     },
     "sphere": [
+        {
+            "position": [
+                0.0,
+                1.0,
+                0.0
+            ],
+            "radius": 1.0,
+            "materialID": 1,
+            "lightID": 0
+        },
         {
             "position": [
                 5.0,
@@ -157,21 +166,6 @@
             "boundingRadius": 6.0,
             "materialID": 3,
             "lightID": 0
-        }
-    ],
-    "sdf": [
-        {
-            "position": [
-                0.0,
-                1.0,
-                0.0
-            ],
-            "boundingSize": [
-                2.0,
-                2.0,
-                2.0
-            ],
-            "glsl": "// https://iquilezles.org/articles/menger/\r\nfloat sdf(in vec3 p)\r\n{\r\n    vec3 q = abs(p) - vec3(1.0);\r\n    float d = length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0);\r\n\r\n    float s = 1.0;\r\n    for (int m = 0; m < 5; m++)\r\n    {\r\n        vec3 a = mod(p * s, 2.0) - 1.0;\r\n        s *= 3.0;\r\n        vec3 r = abs(1.0 - 3.0 * abs(a));\r\n\r\n        float da = max(r.x, r.y);\r\n        float db = max(r.y, r.z);\r\n        float dc = max(r.z, r.x);\r\n        float c = (min(da, min(db, dc)) - 1.0) / s;\r\n\r\n        d = max(d, c);\r\n    }\r\n\r\n    return d;\r\n}\r\n\r\nfloat sdfmaterial(in vec3 p)\r\n{\r\n    return 0.0;\r\n}\r\n"
         }
     ],
     "material": [

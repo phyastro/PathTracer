@@ -3,47 +3,34 @@
         "numShots": 1,
         "position": [
             [
-                5.08886,
-                3.65897,
-                -4.01978
+                3.74948,
+                2.9674,
+                -3.77374
             ]
         ],
         "angle": [
             [
-                232.96806,
-                -29.51199
+                208.49922,
+                -23.01198
             ]
         ],
-        "ISO": 1600,
-        "size": 0.057,
-        "apertureSize": 0.0025,
-        "apertureDistance": 0.049,
-        "lensRadius": 0.01,
-        "lensFocalLength": 0.03,
-        "lensThickness": 0.0,
-        "lensDistance": 0.05
+        "ISO": [
+            1600
+        ],
+        "size": [
+            0.057
+        ],
+        "apertureSize": [
+            0.0025
+        ],
+        "apertureDistance": [
+            0.05
+        ],
+        "focalDistance": [
+            3.0
+        ]
     },
     "sphere": [
-        {
-            "position": [
-                0.0,
-                1.0,
-                0.0
-            ],
-            "radius": 1.0,
-            "materialID": 1,
-            "lightID": 0
-        },
-        {
-            "position": [
-                5.0,
-                1.0,
-                -1.0
-            ],
-            "radius": 1.0,
-            "materialID": 2,
-            "lightID": 0
-        },
         {
             "position": [
                 0.0,
@@ -51,7 +38,7 @@
                 -3.0
             ],
             "radius": 1.0,
-            "materialID": 2,
+            "materialID": 1,
             "lightID": 1
         }
     ],
@@ -69,68 +56,42 @@
     "box": [
         {
             "position": [
-                3.0,
-                0.75,
-                1.0
+                3.69,
+                2.38,
+                -9.04
             ],
             "rotation": [
                 0.0,
-                58.31,
+                0.0,
                 0.0
             ],
             "size": [
-                1.5,
-                1.5,
-                1.5
+                1.0,
+                1.0,
+                1.0
             ],
             "materialID": 1,
-            "lightID": 0
+            "lightID": 3
         }
     ],
     "lens": [
         {
             "position": [
-                5.0,
-                1.2,
-                -4.0
+                3.81,
+                3.89,
+                -7.26
             ],
             "rotation": [
+                0.8,
                 0.0,
-                0.0,
-                0.0
+                -36.7
             ],
             "radius": 1.2,
             "focalLength": 1.0,
             "thickness": 0.0,
             "isConverging": true,
             "materialID": 1,
-            "lightID": 0
-        }
-    ],
-    "cyclide": [
-        {
-            "position": [
-                -2.0,
-                1.05,
-                -3.0
-            ],
-            "rotation": [
-                0.0,
-                0.0,
-                0.0
-            ],
-            "scale": [
-                0.25,
-                0.25,
-                0.25
-            ],
-            "a": 3.36,
-            "b": -3.17,
-            "c": -1.06,
-            "d": -1.5,
-            "boundingRadius": 6.0,
-            "materialID": 3,
-            "lightID": 0
+            "lightID": 2
         }
     ],
     "sdf": [
@@ -196,7 +157,19 @@
         {
             "emission": {
                 "temperature": 5500.0,
-                "luminosity": 12.5
+                "luminosity": 8.7
+            }
+        },
+        {
+            "emission": {
+                "temperature": 2180.0,
+                "luminosity": 9.1
+            }
+        },
+        {
+            "emission": {
+                "temperature": 8475.0,
+                "luminosity": 4.8
             }
         }
     ]

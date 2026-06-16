@@ -4,13 +4,17 @@ layout(set = 0, binding = 1, rgba32f) uniform readonly imageBuffer texelBuffer;
 
 layout(push_constant) uniform PushConstants {
     ivec2 resolution;
+    vec2 uvCenter;
+    vec2 cameraAngle;
+    float uvSize;
     int frame;
     int currentSamples;
-    int samplesPerFrame;
+    int res;
+    int workGroupY;
+    int workGroupYSize;
     float FPS;
     float persistence;
     int pathLength;
-    vec2 cameraAngle;
     float cameraPosX;
     float cameraPosY;
     float cameraPosZ;
@@ -18,11 +22,9 @@ layout(push_constant) uniform PushConstants {
     float cameraSize;
     float apertureSize;
     float apertureDist;
-    float lensRadius;
-    float lensFocalLength;
-    float lensThickness;
-    float lensDistance;
+    float focalDistance;
     int tonemap;
+    int mode;
 };
 
 layout(location = 0) out vec4 processorColor;
@@ -92,8 +94,16 @@ vec3 Processing(in vec3 inColor) {
     return outColor;
 }
 
+int D2ToD1(vec2 coords) {
+    return int(coords.x) + resolution.x * int(coords.y);
+}
+
 void main() {
-    int coords = int(gl_FragCoord.x) + resolution.x * int(gl_FragCoord.y);
-    vec3 rendererColor = imageLoad(texelBuffer, coords).xyz;
-    processorColor = vec4(Processing(rendererColor), 1.0);
+    int pos = D2ToD1(vec2(ivec2(ivec2(gl_FragCoord.x, gl_FragCoord.y) / res) * res));
+    vec3 rendererColor = imageLoad(texelBuffer, pos).xyz;
+    if (mode == 0) {
+        processorColor = vec4(Processing(rendererColor), 1.0);
+    } else {
+        processorColor = vec4(rendererColor, 1.0);
+    }
 }

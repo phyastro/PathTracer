@@ -1,0 +1,212 @@
+{
+    "camera": {
+        "numShots": 2,
+        "position": [
+            [
+                0.61806,
+                2.30412,
+                1.83402
+            ],
+            [
+                -2.52558,
+                2.14241,
+                0.70273
+            ]
+        ],
+        "angle": [
+            [
+                200.06244,
+                -31.51201
+            ],
+            [
+                116.8124,
+                -24.51199
+            ]
+        ],
+        "ISO": [
+            1600,
+            1600
+        ],
+        "size": [
+            0.057,
+            0.057
+        ],
+        "apertureSize": [
+            0.03,
+            0.02
+        ],
+        "apertureDistance": [
+            0.05,
+            0.05
+        ],
+        "focalDistance": [
+            1.9,
+            2.0
+        ]
+    },
+    "sphere": [
+        {
+            "position": [
+                0.0,
+                3.44,
+                0.0
+            ],
+            "radius": 1.0,
+            "materialID": 1,
+            "lightID": 2
+        },
+        {
+            "position": [
+                0.0,
+                1.51,
+                -3.0
+            ],
+            "radius": 1.27,
+            "materialID": 3,
+            "lightID": 0
+        }
+    ],
+    "plane": [
+        {
+            "position": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "materialID": 1,
+            "lightID": 0
+        }
+    ],
+    "box": [
+        {
+            "position": [
+                3.47,
+                0.75,
+                -0.89
+            ],
+            "rotation": [
+                0.0,
+                65.91,
+                0.0
+            ],
+            "size": [
+                1.5,
+                1.5,
+                1.5
+            ],
+            "materialID": 1,
+            "lightID": 0
+        },
+        {
+            "position": [
+                -0.99,
+                3.0,
+                -4.07
+            ],
+            "rotation": [
+                -47.4,
+                -24.6,
+                0.0
+            ],
+            "size": [
+                7.2,
+                2.19,
+                0.45
+            ],
+            "materialID": 1,
+            "lightID": 1
+        }
+    ],
+    "lens": [
+        {
+            "position": [
+                2.77,
+                1.2,
+                -4.0
+            ],
+            "rotation": [
+                5.3,
+                -254.89999,
+                -51.0
+            ],
+            "radius": 1.2,
+            "focalLength": 1.0,
+            "thickness": 0.0,
+            "isConverging": true,
+            "materialID": 3,
+            "lightID": 3
+        }
+    ],
+    "sdf": [
+        {
+            "position": [
+                -0.16,
+                1.1,
+                -0.4
+            ],
+            "boundingSize": [
+                2.2,
+                2.2,
+                2.2
+            ],
+            "glsl": "// Mandelbulb 3D\r\n// http://blog.hvidtfeldts.net/index.php/2011/09/distance-estimated-3d-fractals-v-the-mandelbulb-different-de-approximations/\r\nfloat sdf(in vec3 p)\r\n{\r\n    vec3 z = p;\r\n    float r = length(z);\r\n    float dr = 1.0;\r\n\r\n    for (int i = 0; i < 6; i++) {\r\n        float invr = 1.0 / r;\r\n        r *= r;\r\n        r *= r;\r\n        r *= r;\r\n\r\n        // Differentiate f_n(c) w.r.t c\r\n        // Scalar Derivative\r\n        dr = 8.0 * r * invr * dr + 1.0;\r\n        float invl = inversesqrt(dot(vec2(z.x, z.z), vec2(z.x, z.z)));\r\n\r\n        // f_n(c) = f_n-1(c)^8 + c\r\n        // Using Chebyshev Polynomials\r\n        // Faster Than Inverse Trigonometric Functions\r\n        float cost = z.z * invl;\r\n        float cosp = z.y * invr;\r\n        float sint = z.x * invl;\r\n        float sinp = invr / invl;\r\n        vec2 cos1 = vec2(cost, cosp);\r\n        vec2 sin1 = vec2(sint, sinp);\r\n        vec2 cos2 = cos1 * cos1;\r\n        vec2 cos8 = fma(fma(fma(fma(vec2(128.0), cos2, vec2(-256.0)), cos2, vec2(160.0)), cos2, vec2(-32.0)), cos2, vec2(1.0));\r\n        vec2 sin8 = fma(fma(fma(vec2(128.0), cos2, vec2(-192.0)), cos2, vec2(80.0)), cos2, vec2(-8.0)) * sin1 * cos1;\r\n        z = r * vec3(sin8.x * sin8.y, cos8.y, cos8.x * sin8.y);\r\n        z += p;\r\n\r\n        // f_n(c) = f_n-1(c)^8 + c\r\n        // Using Inverse Trigonometric Functions\r\n        // For Some Reason acos Is Much Faster Than atan For Me\r\n        //float theta = 8.0 * acos(z.z * invl);\r\n        //float phi = 8.0 * acos(z.y * invr);\r\n        //z = r * vec3(sin(theta) * sin(phi), cos(phi), cos(theta) * sin(phi)) + p;\r\n        r = length(z);\r\n\r\n        // This Is Placed At Bottom Otherwise We Waste The Last Iteration Calculation\r\n        if (r > 16.0) {\r\n            break;\r\n        }\r\n    }\r\n\r\n    // DE Approximation\r\n    return 0.5 * log(r) * r / dr;\r\n}\r\n\r\nfloat sdfmaterial(in vec3 p)\r\n{\r\n    float factor = dot(p, p);\r\n    return mix(4.0, 3.0, factor / (0.8 + factor));\r\n}\r\n"
+        }
+    ],
+    "material": [
+        {
+            "reflection": {
+                "peakWavelength": 550.0,
+                "sigma": 100.0,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 572.0,
+                "sigma": 3.5,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 701.0,
+                "sigma": 6.5,
+                "isInvert": true
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 719.0,
+                "sigma": 8.0,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 438.0,
+                "sigma": 6.5,
+                "isInvert": false
+            }
+        }
+    ],
+    "light": [
+        {
+            "emission": {
+                "temperature": 2185.0,
+                "luminosity": 22.9
+            }
+        },
+        {
+            "emission": {
+                "temperature": 6905.0,
+                "luminosity": 3.9
+            }
+        },
+        {
+            "emission": {
+                "temperature": 5500.0,
+                "luminosity": 3.1
+            }
+        }
+    ]
+}

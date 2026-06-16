@@ -1,33 +1,82 @@
 {
     "camera": {
-        "numShots": 1,
+        "numShots": 4,
         "position": [
             [
-                0.48862,
-                3.26996,
-                4.9267
+                -7.27005,
+                4.01892,
+                -1.19405
+            ],
+            [
+                -6.64087,
+                4.83967,
+                -6.2822
+            ],
+            [
+                4.36825,
+                3.42888,
+                -5.45841
+            ],
+            [
+                6.5195,
+                5.1216,
+                -0.05306
             ]
         ],
         "angle": [
             [
-                170.62437,
-                -17.62293
+                107.24953,
+                -17.51199
+            ],
+            [
+                73.49958,
+                -23.01198
+            ],
+            [
+                330.28174,
+                -14.51196
+            ],
+            [
+                248.43715,
+                -29.51195
             ]
         ],
-        "ISO": 1600,
-        "size": 0.057,
-        "apertureSize": 0.0025,
-        "apertureDistance": 0.049,
-        "lensRadius": 0.01,
-        "lensFocalLength": 0.03,
-        "lensThickness": 0.0,
-        "lensDistance": 0.05
+        "ISO": [
+            1400,
+            1400,
+            1400,
+            1400
+        ],
+        "size": [
+            0.057,
+            0.057,
+            0.057,
+            0.057
+        ],
+        "apertureSize": [
+            0.0025,
+            0.0025,
+            0.0025,
+            0.0025
+        ],
+        "apertureDistance": [
+            0.05,
+            0.05,
+            0.05,
+            0.05
+        ],
+        "focalDistance": [
+            3.0,
+            3.0,
+            3.0,
+            3.0
+        ]
     },
     "sphere": [
         {
             "position": [
                 0.0,
-                1.0,
+                2.53,
                 0.0
             ],
             "radius": 1.0,
@@ -36,8 +85,8 @@
         },
         {
             "position": [
-                5.0,
-                3.0,
+                1.8,
+                1.71,
                 -1.0
             ],
             "radius": 1.0,
@@ -46,13 +95,33 @@
         },
         {
             "position": [
-                0.4,
-                1.0,
+                0.0,
+                4.0,
                 -3.0
             ],
             "radius": 1.0,
             "materialID": 1,
             "lightID": 1
+        },
+        {
+            "position": [
+                4.15,
+                0.81,
+                0.0
+            ],
+            "radius": 1.0,
+            "materialID": 1,
+            "lightID": 0
+        },
+        {
+            "position": [
+                1.24,
+                1.66,
+                -7.98
+            ],
+            "radius": 1.42,
+            "materialID": 1,
+            "lightID": 0
         }
     ],
     "plane": [
@@ -60,15 +129,6 @@
             "position": [
                 0.0,
                 0.0,
-                0.0
-            ],
-            "materialID": 1,
-            "lightID": 0
-        },
-        {
-            "position": [
-                0.0,
-                4.0,
                 0.0
             ],
             "materialID": 1,
@@ -92,42 +152,61 @@
                 1.5,
                 1.5
             ],
-            "materialID": 4,
+            "materialID": 1,
             "lightID": 0
         },
         {
             "position": [
-                2.29,
-                2.69,
+                0.0,
+                4.45,
                 0.0
             ],
             "rotation": [
-                -31.2,
-                -34.2,
-                14.1
+                0.0,
+                -9.4,
+                -17.6
             ],
             "size": [
                 1.0,
-                2.23,
-                0.49
+                0.89,
+                1.0
             ],
             "materialID": 1,
-            "lightID": 2
+            "lightID": 0
+        },
+        {
+            "position": [
+                -1.93,
+                1.0,
+                0.0
+            ],
+            "rotation": [
+                -12.8,
+                -14.8,
+                -23.5
+            ],
+            "size": [
+                1.0,
+                1.0,
+                1.0
+            ],
+            "materialID": 3,
+            "lightID": 0
         }
     ],
     "lens": [
         {
             "position": [
-                5.0,
-                1.2,
-                -4.0
+                -2.4,
+                1.37,
+                -7.08
             ],
             "rotation": [
-                0.0,
-                0.0,
-                0.0
+                -6.1,
+                48.6,
+                -18.5
             ],
-            "radius": 1.2,
+            "radius": 1.0,
             "focalLength": 1.0,
             "thickness": 0.0,
             "isConverging": true,
@@ -138,9 +217,9 @@
     "cyclide": [
         {
             "position": [
-                -0.5,
-                3.27,
-                -2.9
+                0.0,
+                3.5,
+                0.0
             ],
             "rotation": [
                 0.0,
@@ -148,16 +227,16 @@
                 0.0
             ],
             "scale": [
-                0.25,
-                0.25,
-                0.25
+                0.1,
+                0.1,
+                0.1
             ],
             "a": 3.36,
             "b": -3.17,
             "c": -1.06,
             "d": -1.5,
-            "boundingRadius": 6.0,
-            "materialID": 3,
+            "boundingRadius": 6.92,
+            "materialID": 4,
             "lightID": 0
         }
     ],
@@ -185,8 +264,8 @@
         },
         {
             "reflection": {
-                "peakWavelength": 591.0,
-                "sigma": 5.0,
+                "peakWavelength": 525.0,
+                "sigma": 6.5,
                 "isInvert": false
             }
         }
@@ -195,13 +274,7 @@
         {
             "emission": {
                 "temperature": 5500.0,
-                "luminosity": 4.0
-            }
-        },
-        {
-            "emission": {
-                "temperature": 2280.0,
-                "luminosity": 4.1
+                "luminosity": 12.5
             }
         }
     ]
