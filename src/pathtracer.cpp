@@ -30,7 +30,7 @@
 
 const unsigned int WIDTH = 1280;
 const unsigned int HEIGHT = 720;
-const int MAX_FRAMES_IN_FLIGHT = 2;
+const int MAX_FRAMES_IN_FLIGHT = 1;
 const bool OFFSCREENRENDER = false;
 const float MINFRAMETIME = 0.0f;
 const int TONEMAP = 3; // 0 - None,  1 - Reinhard, 2 - ACES Film, 3 - DEUCES
@@ -168,8 +168,11 @@ struct light {
 };
 
 struct Camera {
+    std::string name;
 	glm::vec3 pos;
 	glm::vec2 angle;
+	float uvCenter[2];
+	float uvSize;
 	int ISO;
 	float size;
 	float apertureSize;
@@ -191,8 +194,12 @@ struct PushConstantValues {
 	glm::ivec2 resolution;
 	glm::vec2 uvCenter;
 	glm::vec2 cameraAngle;
+	glm::vec2 prevCameraAngle;
+	glm::vec4 cameraPos;
+	glm::vec4 prevCameraPos;
 	float uvSize;
-	int frame;
+	int windowFrame;
+	int renderFrame;
 	int currentSamples;
 	int res;
 	int workGroupY;
@@ -200,16 +207,12 @@ struct PushConstantValues {
 	float FPS;
 	float persistence;
 	int pathLength;
-	float cameraPosX;
-	float cameraPosY;
-	float cameraPosZ;
 	int ISO;
 	float cameraSize;
 	float apertureSize;
 	float apertureDist;
 	float focalDistance;
-	int tonemap;
-	int mode;
+	int flags;
 };
 
 const std::vector<const char*> validationLayers = {
@@ -1097,8 +1100,6 @@ public:
 private:
     GLFWwindow* window;
 	int resolution[2] = {WIDTH, HEIGHT};
-	float uvCenter[2] = {0.0f, 0.0f};
-	float uvSize = 1.0;
 	bool VSync = false;
 
 	VkInstance instance;
@@ -1141,9 +1142,13 @@ private:
 	UniformBufferObject ubo;
 
 	VkBuffer texelBuffer;
+	VkBuffer texelBuffer2;
 	VkDeviceMemory texelBufferMemory;
+	VkDeviceMemory texelBufferMemory2;
 	VkFormat texelBufferFormat = VK_FORMAT_R32G32B32A32_SFLOAT;
+	VkFormat texelBufferFormat2 = VK_FORMAT_R32G32B32A32_SFLOAT;
 	VkBufferView texelBufferView;
+	VkBufferView texelBufferView2;
 
 	std::vector<VkFramebuffer> framebuffers;
 
@@ -1172,9 +1177,14 @@ private:
 	bool isReset = false;
 	bool isUpdateUBO = true;
 	bool isRecompile = false;
+	bool isAccumulate = true;
+	bool isTemporalReproj = false;
+	bool isBloom = true;
+	bool isDepthOfField = true;
 
 	uint32_t currentFrame = 0;
-	int frame = 0;
+	int windowFrame = 0;
+	int renderFrame = 0;
 	int currentSamples = 0;
 	int res = 1;
 	int workGroupY = -1;
@@ -1203,6 +1213,7 @@ private:
 	bool isSaveRender = false;
 
 	Camera camera{};
+	Camera prevCamera{};
 	std::vector<Camera> cameraShots;
 	std::vector<sphere> spheres;
 	std::vector<plane> planes;
@@ -1804,7 +1815,7 @@ private:
 	}
 
 	void CreateDescriptorSetLayout() {
-		std::array<VkDescriptorSetLayoutBinding, 2> layoutBinding{};
+		std::array<VkDescriptorSetLayoutBinding, 3> layoutBinding{};
 		VkDescriptorSetLayoutCreateInfo layoutInfo{};
 
 		layoutBinding[0].binding = 0;
@@ -1818,6 +1829,12 @@ private:
 		layoutBinding[1].descriptorCount = 1;
 		layoutBinding[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 		layoutBinding[1].pImmutableSamplers = nullptr;
+
+		layoutBinding[2].binding = 2;
+		layoutBinding[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+		layoutBinding[2].descriptorCount = 1;
+		layoutBinding[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+		layoutBinding[2].pImmutableSamplers = nullptr;
 
 		layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
 		layoutInfo.bindingCount = static_cast<uint32_t>(layoutBinding.size());
@@ -2273,6 +2290,8 @@ private:
 
 		CreateBuffer(bufferSize, VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT,
 		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, texelBuffer, texelBufferMemory);
+		CreateBuffer(bufferSize, VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT,
+		VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, texelBuffer2, texelBufferMemory2);
 	}
 
 	void CreateTexelBufferView() {
@@ -2286,6 +2305,18 @@ private:
 
 		if (vkCreateBufferView(device, &createInfo, nullptr, &texelBufferView) != VK_SUCCESS) {
 			throw std::runtime_error("Failed To Create Texel Buffer View!");
+		}
+
+		VkBufferViewCreateInfo createInfo2{};
+		createInfo2.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
+		createInfo2.flags = 0;
+		createInfo2.buffer = texelBuffer2;
+		createInfo2.format = texelBufferFormat2;
+		createInfo2.offset = 0;
+		createInfo2.range = VK_WHOLE_SIZE;
+
+		if (vkCreateBufferView(device, &createInfo2, nullptr, &texelBufferView2) != VK_SUCCESS) {
+			throw std::runtime_error("Failed To Create Texel Buffer View 2!");
 		}
 	}
 
@@ -2313,7 +2344,7 @@ private:
 	}
 
 	void CreateDescriptorPool() {
-		std::array<VkDescriptorPoolSize, 2> poolSize{};
+		std::array<VkDescriptorPoolSize, 3> poolSize{};
 		VkDescriptorPoolCreateInfo poolInfo{};
 
 		poolSize[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -2321,6 +2352,9 @@ private:
 
 		poolSize[1].type = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
 		poolSize[1].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT);
+
+		poolSize[2].type = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+		poolSize[2].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT);
 
 		poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
 		poolInfo.poolSizeCount = static_cast<uint32_t>(poolSize.size());
@@ -2334,7 +2368,7 @@ private:
 
 	void UpdateDescriptorSet() {
 		for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-			std::array<VkWriteDescriptorSet, 2> descriptorWrite{};
+			std::array<VkWriteDescriptorSet, 3> descriptorWrite{};
 
 			VkDescriptorBufferInfo bufferInfo{};
 			bufferInfo.buffer = uniformBuffers[i];
@@ -2351,10 +2385,13 @@ private:
 			descriptorWrite[0].pImageInfo = nullptr;
 			descriptorWrite[0].pTexelBufferView = nullptr;
 
-			VkDescriptorBufferInfo texelBufferInfo{};
-			texelBufferInfo.buffer = texelBuffer;
-			texelBufferInfo.offset = 0;
-			texelBufferInfo.range = resolution[0] * resolution[1] * 4 * 4;
+			VkDescriptorBufferInfo texelBufferInfo[2]{};
+			texelBufferInfo[0].buffer = texelBuffer;
+			texelBufferInfo[0].offset = 0;
+			texelBufferInfo[0].range = resolution[0] * resolution[1] * 4 * 4;
+			texelBufferInfo[1].buffer = texelBuffer2;
+			texelBufferInfo[1].offset = 0;
+			texelBufferInfo[1].range = resolution[0] * resolution[1] * 4 * 4;
 
 			descriptorWrite[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
 			descriptorWrite[1].dstSet = descriptorSets[i];
@@ -2362,9 +2399,19 @@ private:
 			descriptorWrite[1].dstArrayElement = 0;
 			descriptorWrite[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
 			descriptorWrite[1].descriptorCount = 1;
-			descriptorWrite[1].pBufferInfo = &texelBufferInfo;
+			descriptorWrite[1].pBufferInfo = texelBufferInfo;
 			descriptorWrite[1].pImageInfo = nullptr;
 			descriptorWrite[1].pTexelBufferView = &texelBufferView;
+
+			descriptorWrite[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+			descriptorWrite[2].dstSet = descriptorSets[i];
+			descriptorWrite[2].dstBinding = 2;
+			descriptorWrite[2].dstArrayElement = 0;
+			descriptorWrite[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+			descriptorWrite[2].descriptorCount = 1;
+			descriptorWrite[2].pBufferInfo = texelBufferInfo;
+			descriptorWrite[2].pImageInfo = nullptr;
+			descriptorWrite[2].pTexelBufferView = &texelBufferView2;
 
 			vkUpdateDescriptorSets(device, static_cast<uint32_t>(descriptorWrite.size()), descriptorWrite.data(), 0, nullptr);
 		}
@@ -2605,6 +2652,11 @@ private:
     		cameraShots[i].angle.x = scene["camera"]["angle"][i][0];
     		cameraShots[i].angle.y = scene["camera"]["angle"][i][1];
 
+            cameraShots[i].uvCenter[0] = scene["camera"]["uvCenter"][i][0];
+            cameraShots[i].uvCenter[1] = scene["camera"]["uvCenter"][i][0];
+
+            cameraShots[i].uvSize = scene["camera"]["uvSize"][i];
+
     		cameraShots[i].ISO = scene["camera"]["ISO"][i];
 
     		cameraShots[i].size = scene["camera"]["size"][i];
@@ -2744,6 +2796,11 @@ private:
 
     		scene["camera"]["angle"][i][0] = RoundDecimal((double)cameraShots[i].angle.x, 1e5);
     		scene["camera"]["angle"][i][1] = RoundDecimal((double)cameraShots[i].angle.y, 1e5);
+
+            scene["camera"]["uvCenter"][i][0] = RoundDecimal((double)cameraShots[i].uvCenter[0], 1e5);
+            scene["camera"]["uvCenter"][i][1] = RoundDecimal((double)cameraShots[i].uvCenter[1], 1e5);
+
+            scene["camera"]["uvSize"][i] = RoundDecimal((double)cameraShots[i].uvSize, 1e5);
 
 		    scene["camera"]["ISO"][i] = cameraShots[i].ISO;
 
@@ -2969,7 +3026,7 @@ float sdfmaterial(in vec3 p)
 			ImGui::PlotLines("", framesGraph.data(), (int)framesGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303, 100));
 			ImGui::Text("Render Time: %0.3f ms (%0.1f FPS)", 1000.0f * renderTime, 1.0f / renderTime);
 			ImGui::PlotLines("", rendersGraph.data(), (int)rendersGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303, 100));
-			ImGui::Text("Frame: %i", frame);
+			ImGui::Text("Render Frame: %i", renderFrame);
 			ImGui::Text("Current Sample: %i", currentSamples);
 			ImGui::Text("Camera Angle: (%0.3f, %0.3f)", camera.angle.x, camera.angle.y);
 			ImGui::Text("Camera Pos: (%0.3f, %0.3f, %0.3f)", camera.pos.x, camera.pos.y, camera.pos.z);
@@ -2981,9 +3038,13 @@ float sdfmaterial(in vec3 p)
 			if (resolution[1] < 256) {
 			    resolution[1] = 256;
 			}
-			isReset |= ImGui::DragFloat2("UV Center", uvCenter, 0.005f, -1.0f, 1.0f);
-			isReset |= ImGui::DragFloat("UV Size", &uvSize, 0.005f, 0.0f, 1.0f);
+			isReset |= ImGui::DragFloat2("UV Center", camera.uvCenter, 0.005f, -1.0f, 1.0f);
+			isReset |= ImGui::DragFloat("UV Size", &camera.uvSize, 0.005f, 0.0f, 1.0f);
 			isReset |= ImGui::DragInt("Mode", &mode, 0.02f, 0, 4);
+			isReset |= ImGui::Checkbox("Accumulate", &isAccumulate);
+			isReset |= ImGui::Checkbox("Temporal Reproj", &isTemporalReproj);
+			isReset |= ImGui::Checkbox("Bloom", &isBloom);
+			isReset |= ImGui::Checkbox("Depth Of Field", &isDepthOfField);
 			isVSyncChanged = ImGui::Checkbox("VSync", &VSync);
 			ImGui::Checkbox("Lock Camera", &isCameraLocked);
 			isLoadScene |= ImGui::Button("Load Scene", ImVec2(303, 0));
@@ -3457,8 +3518,11 @@ float sdfmaterial(in vec3 p)
 
 	void CleanUpTexelBuffer() {
 		vkDestroyBufferView(device, texelBufferView, nullptr);
+		vkDestroyBufferView(device, texelBufferView2, nullptr);
 		vkDestroyBuffer(device, texelBuffer, nullptr);
+		vkDestroyBuffer(device, texelBuffer2, nullptr);
 		vkFreeMemory(device, texelBufferMemory, nullptr);
+		vkFreeMemory(device, texelBufferMemory2, nullptr);
 	}
 
 	void ResizeWindow() {
@@ -3528,15 +3592,15 @@ float sdfmaterial(in vec3 p)
 
     		nlohmann::ordered_json renderData = ReadJSON(renderDataDir.at(0));
 
-            frame = renderData["frame"];
+            renderFrame = renderData["renderFrame"];
             currentSamples = renderData["currentSamples"];
             workGroupY = -1;
             pathLength = renderData["pathLength"];
             resolution[0] = renderData["resolution"][0];
             resolution[1] = renderData["resolution"][1];
-            uvCenter[0] = renderData["uvCenter"][0];
-            uvCenter[1] = renderData["uvCenter"][1];
-            uvSize = renderData["uvSize"];
+            camera.uvCenter[0] = renderData["uvCenter"][0];
+            camera.uvCenter[1] = renderData["uvCenter"][1];
+            camera.uvSize = renderData["uvSize"];
             camera.angle.x = renderData["camera"]["angle"][0];
             camera.angle.y = renderData["camera"]["angle"][1];
             camera.pos.x = renderData["camera"]["position"][0];
@@ -3582,14 +3646,14 @@ float sdfmaterial(in vec3 p)
            	char* pixelsRGB = new char[resolution[0] * resolution[1] * 3];
             nlohmann::ordered_json renderData = nlohmann::ordered_json();
 
-            renderData["frame"] = frame - 1;
+            renderData["renderFrame"] = renderFrame - 1;
             renderData["currentSamples"] = currentSamples - 1;
             renderData["pathLength"] = pathLength;
             renderData["resolution"][0] = resolution[0];
             renderData["resolution"][1] = resolution[1];
-            renderData["uvCenter"][0] = uvCenter[0];
-            renderData["uvCenter"][1] = uvCenter[1];
-            renderData["uvSize"] = uvSize;
+            renderData["uvCenter"][0] = camera.uvCenter[0];
+            renderData["uvCenter"][1] = camera.uvCenter[1];
+            renderData["uvSize"] = camera.uvSize;
             renderData["camera"]["angle"][0] = camera.angle.x;
             renderData["camera"]["angle"][1] = camera.angle.y;
             renderData["camera"]["position"][0] = camera.pos.x;
@@ -3919,9 +3983,14 @@ float sdfmaterial(in vec3 p)
 
 	void UpdatePushConstant() {
 		pushConstant.resolution = glm::ivec2(resolution[0], resolution[1]);
-		pushConstant.uvCenter = glm::vec2(uvCenter[0], uvCenter[1]);
-		pushConstant.uvSize = uvSize;
-		pushConstant.frame = frame;
+		pushConstant.uvCenter = glm::vec2(camera.uvCenter[0], camera.uvCenter[1]);
+		pushConstant.cameraAngle = glm::vec2(-camera.angle.y, camera.angle.x);
+		pushConstant.prevCameraAngle = glm::vec2(-prevCamera.angle.y, prevCamera.angle.x);
+		pushConstant.cameraPos = glm::vec4(camera.pos.x, camera.pos.y, camera.pos.z, 1.0);
+		pushConstant.prevCameraPos = glm::vec4(prevCamera.pos.x, prevCamera.pos.y, prevCamera.pos.z, 1.0);
+		pushConstant.uvSize = camera.uvSize;
+		pushConstant.windowFrame = windowFrame;
+		pushConstant.renderFrame = renderFrame;
 		pushConstant.currentSamples = currentSamples;
 		pushConstant.res = res;
 		pushConstant.workGroupY = workGroupY;
@@ -3929,17 +3998,12 @@ float sdfmaterial(in vec3 p)
 		pushConstant.FPS = 1.0f / frameTime;
 		pushConstant.persistence = persistence;
 		pushConstant.pathLength = pathLength;
-		pushConstant.cameraAngle = glm::vec2(-camera.angle.y, camera.angle.x);
-		pushConstant.cameraPosX = camera.pos.x;
-		pushConstant.cameraPosY = camera.pos.y;
-		pushConstant.cameraPosZ = camera.pos.z;
 		pushConstant.ISO = camera.ISO;
 		pushConstant.cameraSize = camera.size;
 		pushConstant.apertureSize = camera.apertureSize;
 		pushConstant.apertureDist = camera.apertureDist;
 		pushConstant.focalDistance = camera.focalDistance;
-		pushConstant.tonemap = tonemap;
-		pushConstant.mode = mode;
+		pushConstant.flags = (tonemap & 0xF) | ((mode & 0xF) << 4) | ((isAccumulate ? 1 : 0) << 8) | ((isTemporalReproj ? 1 : 0) << 9) | ((isBloom ? 1 : 0) << 10) | ((isDepthOfField ? 1 : 0) << 11);
 	}
 
 	void RecompileComputeShaders() {
@@ -3970,11 +4034,11 @@ float sdfmaterial(in vec3 p)
 			isSaveRender = false;
 		}
 
-		UpdateUniformBuffer();
-		UpdatePushConstant();
-
 		vkResetFences(device, 1, &computeInFlightFences[currentFrame]);
 		vkResetCommandBuffer(computeCommandBuffers[currentFrame], 0);
+
+		UpdateUniformBuffer();
+		UpdatePushConstant();
 
 		RecordComputeCommandBuffer(computeCommandBuffers[currentFrame]);
 
@@ -4011,7 +4075,8 @@ float sdfmaterial(in vec3 p)
 				RecreateImages();
 
 				if (!isWindowMinimized) {
-					frame = 0;
+				    windowFrame = 0;
+					renderFrame = 0;
 					currentSamples = 0;
 					workGroupY = -1;
 
@@ -4063,7 +4128,8 @@ float sdfmaterial(in vec3 p)
 				RecreateImages();
 
 				if (!isWindowMinimized) {
-					frame = 0;
+				    windowFrame = 0;
+					renderFrame = 0;
 					currentSamples = 0;
 					workGroupY = -1;
 				} else {
@@ -4114,6 +4180,8 @@ float sdfmaterial(in vec3 p)
 			UpdateFromJSON();
 		}
 
+		prevCamera = camera;
+
         while (!glfwWindowShouldClose(window)) {
 			if (!OFFSCREENRENDER) {
 				HandleEvents(cursorPos, camera.angle, deltaCamPos);
@@ -4127,7 +4195,8 @@ float sdfmaterial(in vec3 p)
 
 				if (isWindowResize) {
 				    ResizeWindow();
-					frame = 0;
+					windowFrame = 0;
+					renderFrame = 0;
 					currentSamples = 0;
 					workGroupY = -1;
 					isWindowResize = false;
@@ -4155,7 +4224,7 @@ float sdfmaterial(in vec3 p)
 					isSaveSDF = false;
 				}
 
-				if (frame >= 1) {
+				if (windowFrame > 0) {
 					isReset |= isUpdateUBO;
 					isReset |= isRecompile;
 				}
@@ -4166,32 +4235,32 @@ float sdfmaterial(in vec3 p)
 				}
 			}
 
-			if (isReset || (mode != 0)) {
+			if (isReset || !isAccumulate) {
 			    if (currentSamples > 0) {
-					frame = 0;
+					renderFrame = 0;
 				}
 
-			    frame += 1;
+				windowFrame += 1;
+			    renderFrame += 1;
 				currentSamples = 0;
 				workGroupY = -1;
                 prevEnd = end;
                 end = glfwGetTime();
 
-                if (isReset) {
-                    isReset = false;
-                }
+                isReset = false;
 			} else {
 				workGroupY = (workGroupY + 1) % totalWorkGroupY;
 
 				if (workGroupY == 0) {
 				    if (currentSamples == 0) {
-						frame = 0;
+						renderFrame = 0;
 					}
 
                     workGroupYSize = prevWorkGroupYSize;
 				    totalWorkGroupY = (int)std::ceil(resolution[1] / (16.0 * workGroupYSize));
 
-                    frame += 1;
+					windowFrame += 1;
+                    renderFrame += 1;
                     currentSamples += 1;
                     prevEnd = end;
                     end = glfwGetTime();
@@ -4199,6 +4268,8 @@ float sdfmaterial(in vec3 p)
 			}
 
 			DrawFrame();
+
+			prevCamera = camera;
 
 			if (OFFSCREENRENDER) {
 				double dtime = end - prevEnd;

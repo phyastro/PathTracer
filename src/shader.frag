@@ -1,13 +1,18 @@
 #version 450
 
-layout(set = 0, binding = 1, rgba32f) uniform readonly imageBuffer texelBuffer;
+layout(set = 0, binding = 1, rgba32f) uniform readonly imageBuffer texelBuffer1;
+layout(set = 0, binding = 2, rgba32f) uniform readonly imageBuffer texelBuffer2;
 
 layout(push_constant) uniform PushConstants {
     ivec2 resolution;
     vec2 uvCenter;
     vec2 cameraAngle;
+    vec2 prevCameraAngle;
+    vec4 cameraPos;
+    vec4 prevCameraPos;
     float uvSize;
-    int frame;
+    int windowFrame;
+    int renderFrame;
     int currentSamples;
     int res;
     int workGroupY;
@@ -15,17 +20,19 @@ layout(push_constant) uniform PushConstants {
     float FPS;
     float persistence;
     int pathLength;
-    float cameraPosX;
-    float cameraPosY;
-    float cameraPosZ;
     int ISO;
     float cameraSize;
     float apertureSize;
     float apertureDist;
     float focalDistance;
-    int tonemap;
-    int mode;
+    int flags;
 };
+
+int tonemap = flags & 0xF;
+int mode = (flags >> 4) & 0xF;
+bool isAccumulate = ((flags >> 8) & 1) != 0;
+bool isTemporalReproj = ((flags >> 9) & 1) != 0;
+bool isBloom = ((flags >> 10) & 1) != 0;
 
 layout(location = 0) out vec4 processorColor;
 
@@ -100,7 +107,12 @@ int D2ToD1(vec2 coords) {
 
 void main() {
     int pos = D2ToD1(vec2(ivec2(ivec2(gl_FragCoord.x, gl_FragCoord.y) / res) * res));
-    vec3 rendererColor = imageLoad(texelBuffer, pos).xyz;
+    vec3 rendererColor = vec3(0.0);
+    if (((windowFrame % 2) != 0) || (currentSamples > 0)) {
+        rendererColor = imageLoad(texelBuffer1, pos).xyz;
+    } else {
+        rendererColor = imageLoad(texelBuffer2, pos).xyz;
+    }
     if (mode == 0) {
         processorColor = vec4(Processing(rendererColor), 1.0);
     } else {

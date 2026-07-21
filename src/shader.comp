@@ -26,14 +26,19 @@ layout(set = 0, binding = 0, std430) uniform ubo {
     float CIEXYZ1931[1323];
 };
 
-layout(set = 0, binding = 1, rgba32f) uniform imageBuffer texelBuffer;
+layout(set = 0, binding = 1, rgba32f) uniform imageBuffer texelBuffer1;
+layout(set = 0, binding = 2, rgba32f) uniform imageBuffer texelBuffer2;
 
 layout(push_constant) uniform PushConstants {
     ivec2 resolution;
     vec2 uvCenter;
     vec2 cameraAngle;
+    vec2 prevCameraAngle;
+    vec4 cameraPos;
+    vec4 prevCameraPos;
     float uvSize;
-    int frame;
+    int windowFrame;
+    int renderFrame;
     int currentSamples;
     int res;
     int workGroupY;
@@ -41,17 +46,20 @@ layout(push_constant) uniform PushConstants {
     float FPS;
     float persistence;
     int pathLength;
-    float cameraPosX;
-    float cameraPosY;
-    float cameraPosZ;
     int ISO;
     float cameraSize;
     float apertureSize;
     float apertureDist;
     float focalDistance;
-    int tonemap;
-    int mode;
+    int flags;
 };
+
+int tonemap = flags & 0xF;
+int mode = (flags >> 4) & 0xF;
+bool isAccumulate = ((flags >> 8) & 1) != 0;
+bool isTemporalReproj = ((flags >> 9) & 1) != 0;
+bool isBloom = ((flags >> 10) & 1) != 0;
+bool isDepthOfField = ((flags >> 11) & 1) != 0;
 
 struct Ray {
     vec3 origin;
@@ -126,10 +134,9 @@ struct light {
     vec2 emission;
 };
 
-vec3 cameraPos = vec3(cameraPosX, cameraPosY, cameraPosZ);
-
-int D2ToD1(ivec2 coords) {
-    return coords.x + resolution.x * coords.y;
+int D2ToD1(in ivec2 coords, inout bool isInRange) {
+    isInRange = ((coords.x >= 0) && (coords.y >= 0) && (coords.x < resolution.x) && (coords.y < resolution.y)) ? isInRange : false;
+    return int(coords.x + resolution.x * coords.y);
 }
 
 vec3 WaveToXYZ(in float wave) {
@@ -872,7 +879,7 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout flo
     return false;
 }
 
-float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout float lightID, inout int iterations) {
+float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout float lightID, inout int objectID, inout int iterations) {
     // Finds The Ray-Intersection Of Every Object In The Scene
     float hitdist = MAXDIST;
     int offset = 0;
@@ -881,7 +888,9 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
     for (int i = 0; i < numObjects[0]; i++) {
         sphere object;
         UnpackSphere(object, i);
-        SphereIntersection(ray, object, hitdist, normal, materialID, lightID);
+        if (SphereIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+            objectID = 6 * i + offset;
+        }
     }
     offset += 6 * int(numObjects[0]);
 
@@ -889,7 +898,9 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
     for (int i = 0; i < numObjects[1]; i++) {
         plane object;
         UnpackPlane(object, i, offset);
-        PlaneIntersection(ray, object, hitdist, normal, materialID, lightID);
+        if (PlaneIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+            objectID = 5 * i + offset;
+        }
     }
     offset += 5 * int(numObjects[1]);
 
@@ -900,7 +911,9 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
         if (!BoundingSphere(ray, object.pos, 0.25 * dot(object.size, object.size))) {
             continue;
         }
-        BoxIntersection(ray, object, hitdist, normal, materialID, lightID);
+        if (BoxIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+            objectID = 11 * i + offset;
+        }
     }
     offset += 11 * int(numObjects[2]);
 
@@ -919,7 +932,9 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
         if (!BoundingSphere(ray, object.pos, boundingRadius)) {
             continue;
         }
-        LensIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID);
+        if (LensIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
+            objectID = 12 * i + offset;
+        }
     }
     offset += 12 * int(numObjects[3]);
 
@@ -930,11 +945,15 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
         if (!BoundingSphere(ray, object.pos, object.brad)) {
             continue;
         }
-        DupinCyclide(ray, object, hitdist, normal, materialID, lightID);
+        if (DupinCyclide(ray, object, hitdist, normal, materialID, lightID)) {
+            objectID = 16 * i + offset;
+        }
     }
     offset += 16 * int(numObjects[4]);
 
-    SphereTracing(ray, hitdist, normal, materialID, lightID, iterations);
+    if (SphereTracing(ray, hitdist, normal, materialID, lightID, iterations)) {
+        objectID = offset;
+    }
 
     //ray.origin -= vec3(-3.0, 1.06, -6.0);
     //SmoothCuboid(ray, hitdist, normal, materialID, lightID);
@@ -958,15 +977,15 @@ float RandomFloatPCG32(inout uint seed) {
     return float(seed) / 0xFFFFFFFFu;
 }
 
-uint GenerateSeed(in uvec2 xy) {
+uint GenerateSeed(in ivec2 xy) {
     // Actually This Is Not The Correct Way To Generate Seed
     // This Is The Correct Implementation Which Has No Overlapping:
-    /* uint seed = (resolution.x * resolution.y) * frame;  seed += xy.x + resolution.x * xy.y;*/
+    /* uint seed = (resolution.x * resolution.y) * renderFrame;  seed += xy.x + resolution.x * xy.y;*/
     // But Because This Seed Crosses 32-Bit Limit Quickly, And Implementing In 64-Bit Makes Path Tracer Much Slower,
     // That's Why I Implemented This Trick. Even If Pixels Seed Overlap With Other Pixels Somewhere, It Won't Affect The Result
-    uint seed = uint(frame);
+    uint seed = uint(renderFrame);
     PCG32(seed);
-    seed += xy.x + resolution.x * xy.y;
+    seed += uint(xy.x + resolution.x * xy.y);
     return seed;
 }
 
@@ -1362,8 +1381,9 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
     vec3 normal = vec3(0.0);
     float materialID = 0.0;
     float lightID = -1.0;
+    int objectID = 0;
     int iterations = 0;
-    float hitdist = Intersection(inRay, normal, materialID, lightID, iterations);
+    float hitdist = Intersection(inRay, normal, materialID, lightID, objectID, iterations);
     material mat;
     light lt;
     GetMaterialMix(mat, materialID);
@@ -1429,7 +1449,7 @@ void TracePathLens(in float l, inout Ray ray, in vec3 forwardDir) {
     object.focalLength = lensFocalLength;
     object.thickness = lensThickness;
     object.isConverging = true;
-    object.pos = cameraPos + forwardDir * lensDistance;
+    object.pos = cameraPos.xyz + forwardDir * lensDistance;
     object.rotation = vec3(0.0, 90.0 - cameraAngle.y, cameraAngle.x);
     object.materialID = 0;
     for (int i = 0; i < 2; i++) {
@@ -1460,15 +1480,100 @@ void TracePathLens(in float l, inout Ray ray, in vec3 forwardDir) {
 }
 */
 
-vec3 Scene(in uvec2 xy, in vec2 uv) {
-    vec3 color = vec3(0.0);
+void Accumulate(in vec3 inColor, inout vec3 outColor, in float temporalAccumulateAmount) {
+    // Temporal Accumulation Based On Given Parameters When Scene Is Dynamic And Accumulation When Scene Is Static
+    // Simulation Of Persistance Using Temporal Accumulation
+    // The Idea Is To Multiply Color Value By 1/256 In A Number Of Frames
+    // Find The Constant Based On Given Parameters
+    // Then We Get, x^numFrames = 2^(-8) Where x Is Multiply Constant
+    // Also We Know That, numFrames = FPS * time(The Amount Of Time Will Be Needed To Reach 1/256)
+    // Therefore, x = 2^(-8 / (FPS*time))
+    if (currentSamples == 0) {
+        float weight = pow(2.0, -8.0 / (FPS * persistence * temporalAccumulateAmount));
+        outColor = ((1.0 - weight) * outColor) + (weight * inColor);
+    } else {
+        outColor = ((currentSamples - 1) * inColor + outColor) / currentSamples;
+    }
+}
+
+vec3 FindHitPosForPrevRay(in vec2 xy, in float hitdist) {
+    vec2 uv = ((2.0 * (xy + vec2(0.5)) - resolution) / resolution.y);
+    uv.y = -uv.y;
+
+    uv *= uvSize;
+    uv += uvCenter;
+    uv *= -cameraSize * 0.5;
+
+    Ray ray;
+    mat3 matrix = RotationMatrix(vec3(prevCameraAngle, 0.0));
+    // Point On Middle Of Aperture
+    vec3 pointOnMidAperture = prevCameraPos.xyz + (vec3(0.0, 0.0, apertureDist) * matrix);
+
+    ray.origin = pointOnMidAperture;
+    ray.dir = normalize(pointOnMidAperture - (prevCameraPos.xyz + (vec3(uv, 0.0) * matrix)));
+
+    return ray.origin + ray.dir * hitdist;
+}
+
+void Bilinear(inout vec4 result, inout bool isUsePrevSamples, in vec2 xy, in float hitdist, in vec3 hitpos) {
+    ivec2 p0 = ivec2(floor(xy));
+    ivec2 p1 = p0 + ivec2(1);
+
+    vec2 f = xy - vec2(p0);
+
+    vec4 c00, c10, c01, c11 = vec4(0.0);
+
+    if ((windowFrame % 2) == 0) {
+        c00 = imageLoad(texelBuffer1, D2ToD1(p0, isUsePrevSamples));
+        c10 = imageLoad(texelBuffer1, D2ToD1(ivec2(p1.x, p0.y), isUsePrevSamples));
+        c01 = imageLoad(texelBuffer1, D2ToD1(ivec2(p0.x, p1.y), isUsePrevSamples));
+        c11 = imageLoad(texelBuffer1, D2ToD1(p1, isUsePrevSamples));
+    } else {
+        c00 = imageLoad(texelBuffer2, D2ToD1(p0, isUsePrevSamples));
+        c10 = imageLoad(texelBuffer2, D2ToD1(ivec2(p1.x, p0.y), isUsePrevSamples));
+        c01 = imageLoad(texelBuffer2, D2ToD1(ivec2(p0.x, p1.y), isUsePrevSamples));
+        c11 = imageLoad(texelBuffer2, D2ToD1(p1, isUsePrevSamples));
+    }
+
+    float w00 = (1.0 - f.x) * (1.0 - f.y);
+    float w10 = f.x * (1.0 - f.y);
+    float w01 = (1.0 - f.x) * f.y;
+    float w11 = f.x * f.y;
+
+    float d00 = length(FindHitPosForPrevRay(vec2(p0), c00.w) - hitpos) / hitdist;
+    float d10 = length(FindHitPosForPrevRay(vec2(p1.x, p0.y), c10.w) - hitpos) / hitdist;
+    float d01 = length(FindHitPosForPrevRay(vec2(p0.x, p1.y), c01.w) - hitpos) / hitdist;
+    float d11 = length(FindHitPosForPrevRay(vec2(p1), c11.w) - hitpos) / hitdist;
+
+    w00 /= pow(1.0 + d00, 100.0);
+    w10 /= pow(1.0 + d10, 100.0);
+    w01 /= pow(1.0 + d01, 100.0);
+    w11 /= pow(1.0 + d11, 100.0);
+
+    result = (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) / (w00 + w10 + w01 + w11);
+    if ((result.x != result.x) || (result.y != result.y) || (result.z != result.z)) {
+        isUsePrevSamples = false;
+        result = vec4(0.0);
+    }
+}
+
+vec4 Scene(in ivec2 xy) {
+    vec4 color = vec4(0.0);
+    vec4 inColor = vec4(0.0);
+    float temporalAccumulateAmount = 1.0;
     // Generate Seed
     uint seed = GenerateSeed(xy);
-    // SSAA
-    uv += vec2(2.0 * RandomFloatPCG32(seed) - 0.5, 2.0 * RandomFloatPCG32(seed) - 0.5) / resolution;
 
-    //uv *= uvSize;
-    //uv += uvCenter;
+    // (-k, -1), (-k, 1), (k, 1), (k, -1) Are The Corner Coordinates In Clockwise Manner, With Center (0, 0).
+    vec2 uv = ((2.0 * (xy + vec2(0.5)) - resolution) / resolution.y);
+    uv.y = -uv.y;
+    if (!isTemporalReproj) {
+        // SSAA
+        uv += (2.0 * vec2(RandomFloatPCG32(seed), RandomFloatPCG32(seed)) - 1.0) / resolution;
+    }
+    uv *= uvSize;
+    uv += uvCenter;
+    uv *= -cameraSize * 0.5;
 
     // Ray Originates From The Pixel Of Camera Sensor
     // Then Passes Through The Area Of Aperture
@@ -1476,19 +1581,23 @@ vec3 Scene(in uvec2 xy, in vec2 uv) {
     // Such That It Gets Focused At Focal Plane
     Ray ray;
     mat3 matrix = RotationMatrix(vec3(cameraAngle, 0.0));
-    uv *= -cameraSize * 0.5;
-    // Position Of Each Pixel On Sensor As Ray Origin
-    ray.origin = cameraPos + (vec3(uv, 0.0) * matrix);
     // Point On Middle Of Aperture
-    vec3 pointOnMidAperture = cameraPos + (vec3(0.0, 0.0, apertureDist) * matrix);
+    vec3 pointOnMidAperture = cameraPos.xyz + (vec3(0.0, 0.0, apertureDist) * matrix);
+    // Forward Direction For The Camera
+    vec3 forwardDir = normalize(vec3(matrix[0][2], matrix[1][2], matrix[2][2]));
 
-    if (mode == 0) {
-        // Bloom
-        // By Using Depth Of Field As Bloom Buffer
-        float x = 0.0;
-        float factor = 0.7;
-        float size = apertureSize;
-        bool bloom = RandomFloatPCG32(seed) < 0.20;
+    ray.origin = pointOnMidAperture;
+    ray.dir = normalize(pointOnMidAperture - (cameraPos.xyz + (vec3(uv, 0.0) * matrix)));
+
+    // Bloom
+    // By Using Depth Of Field As Bloom Buffer
+    float x = 0.0;
+    float factor = 0.7;
+    float size = apertureSize;
+    bool bloom = false;
+    if (!isTemporalReproj) {
+        bloom = RandomFloatPCG32(seed) < 0.20;
+        bloom = bloom && isBloom && (mode == 0);
         if (bloom) {
             x = RandomFloatPCG32(seed);
             size = 0.004 * ((1.0 / (1.0 - log(1.0 + x))) - 1.0);
@@ -1496,17 +1605,74 @@ vec3 Scene(in uvec2 xy, in vec2 uv) {
         }
 
         // Generates Random Point On Aperture
-        vec3 pointOnAperture = cameraPos + (vec3(0.5 * size * SampleUniformUnitDisk(seed), apertureDist) * matrix);
+        vec3 pointOnAperture = cameraPos.xyz + (vec3(0.5 * size * SampleUniformUnitDisk(seed), apertureDist) * matrix);
         if (bloom) {
+            // Position Of Each Pixel On Sensor As Ray Origin
+            ray.origin = cameraPos.xyz + (vec3(uv, 0.0) * matrix);
             // Compute Random Direction Which Passes Through The Area Of Aperture From Camera Sensor
             ray.dir = normalize(pointOnAperture - ray.origin);
         } else {
-            // Compute Random Direction Which Passes Through The Area Of Aperture And Gets Focused At Focal Plane
-            vec3 pointOnFocalPlane = pointOnMidAperture + (focalDistance * (pointOnMidAperture - ray.origin) / apertureDist);
-            ray.origin = pointOnAperture;
-            ray.dir = normalize(pointOnFocalPlane - pointOnAperture);
+            if (isDepthOfField) {
+                // Position Of Each Pixel On Sensor As Ray Origin
+                ray.origin = cameraPos.xyz + (vec3(uv, 0.0) * matrix);
+                // Compute Random Direction Which Passes Through The Area Of Aperture And Gets Focused At Focal Plane
+                vec3 pointOnFocalPlane = pointOnMidAperture + (focalDistance * (pointOnMidAperture - ray.origin) / apertureDist);
+                ray.origin = pointOnAperture;
+                ray.dir = normalize(pointOnFocalPlane - pointOnAperture);
+            }
         }
+    }
 
+    vec3 normal = vec3(0.0);
+    float materialID = 0.0;
+    float lightID = -1.0;
+    int objectID = 0;
+    int iterations = 0;
+    float hitdist = MAXDIST;
+    vec3 hitpos = vec3(0.0);
+
+    if (isTemporalReproj || (mode != 0)) {
+        hitdist = Intersection(ray, normal, materialID, lightID, objectID, iterations);
+        hitpos = ray.origin + ray.dir * hitdist;
+        color.w = hitdist;
+    }
+
+    bool isUsePrevSamples = true;
+    if (isTemporalReproj && (currentSamples == 0)) {
+        Ray prevRay;
+        mat3 prevMatrix = RotationMatrix(vec3(prevCameraAngle, 0.0));
+        vec3 prevPointOnMidAperture = prevCameraPos.xyz + (vec3(0.0, 0.0, apertureDist) * prevMatrix);
+        prevRay.origin = prevPointOnMidAperture;
+        prevRay.dir = normalize(hitpos - prevRay.origin);
+
+        vec3 prevNormal = vec3(0.0);
+        float prevMaterialID = 0.0;
+        float prevLightID = -1.0;
+        int prevObjectID = 0;
+        int prevIterations = 0;
+
+        float prevHitdist = Intersection(prevRay, prevNormal, prevMaterialID, prevLightID, prevObjectID, prevIterations);
+        float prevHitdistEstimate = length(hitpos - prevRay.origin);
+        vec3 localHitPos = prevMatrix * (hitpos - prevRay.origin);
+
+        vec2 prevUV = localHitPos.xy / localHitPos.z;
+        prevUV *= apertureDist;
+        prevUV /= cameraSize * 0.5;
+        prevUV /= uvSize;
+        prevUV.y = -prevUV.y;
+
+        vec2 prevXY = vec2(0.5 * (resolution + (prevUV * resolution.y))) - vec2(0.5);
+        Bilinear(inColor, isUsePrevSamples, prevXY, prevHitdist, prevRay.origin + prevRay.dir * prevHitdist);
+        temporalAccumulateAmount = 1.0 / pow(1.0 + abs(1.0 - (prevHitdistEstimate / prevHitdist)), 100000.0);
+    } else {
+        if (((windowFrame % 2) == 0) || (currentSamples > 0)) {
+            inColor = imageLoad(texelBuffer1, D2ToD1(xy, isUsePrevSamples));
+        } else {
+            inColor = imageLoad(texelBuffer2, D2ToD1(xy, isUsePrevSamples));
+        }
+    }
+
+    if (mode == 0) {
         // Use HeroWavelength To Get Rid Of Color Noise
         // Using 4 Sub-Samples For A Single Sample
         float l_h = SampleHeroWavelength(360.0, 800.0, seed);
@@ -1515,84 +1681,56 @@ vec3 Scene(in uvec2 xy, in vec2 uv) {
         float invNuml = 0.25;
         // Trace Path In The Scene
         vec4 radiance = TracePath(l, ray, seed);
-        color += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
-        color *= factor;
-    } else {
-        ray.dir = normalize(pointOnMidAperture - ray.origin);
-        // Forward Direction For The Camera
-        vec3 forwardDir = vec3(matrix[0][2], matrix[1][2], matrix[2][2]);
-
-        vec3 normal = vec3(0.0);
-        float materialID = 0.0;
-        float lightID = -1.0;
-        int iterations = 0;
-        float hitdist = Intersection(ray, normal, materialID, lightID, iterations);
-
-        if (mode == 1) {
-            color = vec3(max(dot(normal, -forwardDir), 0.0));
+        color.xyz += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
+        // Simulate Exposure Variance Depending On Aperture Size And ISO
+        // (6.25 * 10^-6) * 1.16 = 7.25 * 10^-6
+        color.xyz *= 7.25 * 1e-6 * ISO;
+        if (bloom) {
+            color.xyz *= factor / 1.16;
         }
+    }
 
-        if (mode == 2) {
-            color = 0.05 * vec3(hitdist);
+    if (mode == 1) {
+        color.xyz = vec3(max(dot(normal, -forwardDir), 0.0));
+    }
+
+    if (mode == 2) {
+        color.xyz = 0.05 * vec3(hitdist);
+    }
+
+    if (mode == 3) {
+        color.xyz = fma(normal, vec3(0.5), vec3(0.5));
+    }
+
+    if (mode == 4) {
+        if (iterations < 65) {
+            color.xyz = mix(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), 2.0 * min(iterations / 128.0, 0.5));
         }
-
-        if (mode == 3) {
-            color = fma(normal, vec3(0.5), vec3(0.5));
-        }
-
-        if (mode == 4) {
-            if (iterations < 65) {
-                color = mix(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), 2.0 * min(iterations / 128.0, 0.5));
-            }
-            if (iterations > 64) {
-                color = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 2.0 * (min(max(iterations / 128.0, 0.5), 1.0) - 0.5));
-            }
+        if (iterations > 64) {
+            color.xyz = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 2.0 * (min(max(iterations / 128.0, 0.5), 1.0) - 0.5));
         }
     }
 
     // Don't Include NaN Values
     if (color.x != color.x) {
-        return vec3(0.0);
+        return vec4(0.0);
     }
     if (color.y != color.y) {
-        return vec3(0.0);
+        return vec4(0.0);
     }
     if (color.z != color.z) {
-        return vec3(0.0);
+        return vec4(0.0);
     }
+    if (color.w != color.w) {
+        return vec4(0.0);
+    }
+
+    if (!isUsePrevSamples) {
+        temporalAccumulateAmount = 0.0;
+    }
+    Accumulate(inColor.xyz, color.xyz, temporalAccumulateAmount);
 
     return color;
-}
-
-void Accumulate(in vec3 inColor, inout vec3 outColor) {
-    // Temporal Accumulation Based On Given Parameters When Scene Is Dynamic And Accumulation When Scene Is Static
-    // Simulation Of Persistance Using Temporal Accumulation
-    // The Idea Is To Multiply Color Value By 1/256 In A Number Of Frames
-    // Find The Constant Based On Given Parameters
-    // Then We Get, x^numFrames = 2^(-8) Where x Is Multiply Constant
-    // Also We Know That, numFrames = FPS * time(The Amount Of Time Will Be Needed To Reach 1/256)
-    // Therefore, x = 2^(-8 / (FPS*time))
-    if (workGroupY < 0) {
-        float weight = pow(2.0, -8.0 / (FPS * persistence));
-        outColor = ((1.0 - weight) * outColor) + (weight * inColor);
-    } else {
-        outColor = ((currentSamples - 1) * inColor + outColor) / currentSamples;
-    }
-}
-
-vec3 Rendering(in vec3 inColor, in uvec2 globalInvocationID) {
-    uvec2 xy = uvec2(globalInvocationID.x, resolution.y - globalInvocationID.y);
-    vec2 uv = ((2.0 * vec2(xy) - resolution) / resolution.y);
-
-    vec3 outColor = vec3(0.0);
-    outColor += Scene(xy, uv);
-    if (mode == 0) {
-        // Simulate Exposure Variance Depending On Aperture Size And ISO
-        outColor *= 6.25 * 1e-6 * ISO;
-    }
-    Accumulate(inColor, outColor);
-
-    return outColor;
 }
 
 void main() {
@@ -1604,14 +1742,12 @@ void main() {
     if ((globalInvocationID.x >= resolution.x) || (globalInvocationID.y >= resolution.y)) {
         return;
     }
-    ivec2 xy = ivec2(globalInvocationID.x, globalInvocationID.y);
-    ivec2 newxy = ivec2(ivec2(globalInvocationID.x, globalInvocationID.y) / res) * res;
-    int coords = D2ToD1(xy);
-    int newCoords = D2ToD1(newxy);
+    int coords = globalInvocationID.x + resolution.x * globalInvocationID.y;
 
-    if (coords == newCoords) {
-        vec4 rendererColor = imageLoad(texelBuffer, newCoords);
-        rendererColor = vec4(Rendering(rendererColor.xyz, globalInvocationID), 1.0);
-        imageStore(texelBuffer, coords, rendererColor);
+    vec4 rendererColor = Scene(globalInvocationID);
+    if (((windowFrame % 2) != 0) || (currentSamples > 0)) {
+        imageStore(texelBuffer1, coords, rendererColor);
+    } else {
+        imageStore(texelBuffer2, coords, rendererColor);
     }
 }
