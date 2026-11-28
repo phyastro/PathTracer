@@ -30,12 +30,14 @@
 
 const unsigned int WIDTH = 1280;
 const unsigned int HEIGHT = 720;
+const unsigned int SHADER_LOCAL_GROUP_SIZE_X = 16;
+const unsigned int SHADER_LOCAL_GROUP_SIZE_Y = 16;
 const int MAX_FRAMES_IN_FLIGHT = 1;
 const bool OFFSCREENRENDER = false;
 const float MINFRAMETIME = 0.0f;
 const int TONEMAP = 3; // 0 - None,  1 - Reinhard, 2 - ACES Film, 3 - DEUCES
 
-#define DEBUGMODE
+//#define DEBUGMODE
 //#define LAUNCHFROMEXECUTABLES
 #define MAX_OBJECTS_SIZE 1024
 #define MAX_SDFS_SIZE 768
@@ -173,7 +175,7 @@ struct Camera {
 	glm::vec2 angle;
 	float uvCenter[2];
 	float uvSize;
-	int ISO;
+	float eV;
 	float size;
 	float apertureSize;
 	float apertureDist;
@@ -207,12 +209,15 @@ struct PushConstantValues {
 	float FPS;
 	float persistence;
 	int pathLength;
-	int ISO;
+	float eV;
 	float cameraSize;
 	float apertureSize;
 	float apertureDist;
 	float focalDistance;
 	int flags;
+	float SDFRes;
+	float L50;
+	float steepness;
 };
 
 const std::vector<const char*> validationLayers = {
@@ -1033,6 +1038,40 @@ glm::vec3 ACESFilm(glm::vec3 x) {
 	return x * (a * x + b) / (x * (c * x + d) + e);
 }
 
+// -------------------------------------------
+// https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ACES.hlsl
+// Baking Lab: http://mynameismjp.wordpress.com/
+// Code Written By Stephen Hill (@self_shadow)
+
+// sRGB => XYZ => D65_2_D60 => AP1 => RRT_SAT
+const glm::mat3 ACESInputMat = {
+    {0.59719f, 0.35458f, 0.04823f},
+    {0.07600f, 0.90834f, 0.01566f},
+    {0.02840f, 0.13383f, 0.83777f}
+};
+
+// ODT_SAT => XYZ => D60_2_D65 => sRGB
+const glm::mat3 ACESOutputMat = {
+    { 1.60475f, -0.53108f, -0.07367f},
+    {-0.10208f,  1.10813f, -0.00605f},
+    {-0.00327f, -0.07276f,  1.07602f}
+};
+
+glm::vec3 RRTAndODTFit(glm::vec3 v) {
+    glm::vec3 a = v * (v + 0.0245786f) - 0.000090537f;
+    glm::vec3 b = v * (0.983729f * v + 0.4329510f) + 0.238081f;
+    return a / b;
+}
+
+glm::vec3 ACESFitted(glm::vec3 color) {
+    color *= 1.985f; // Constant Multiplied To Make The Brightness Similar To Others
+    color = color * ACESInputMat;
+    color = RRTAndODTFit(color);
+    color = color * ACESOutputMat;
+    return glm::clamp(color, glm::vec3(0.0f), glm::vec3(1.0f));
+}
+// -------------------------------------------
+
 // DEUCES Biophotometric Tonemap by Ted(Kerdek)
 float DEUCESBioPhotometric(float x) {
 	// e^(-0.25 / x)
@@ -1045,30 +1084,60 @@ glm::vec3 DEUCESBioPhotometric(glm::vec3 x) {
     return glm::exp(-0.25f / x);
 }
 
-float tonemapping(float x, int tonemap) {
-	if (tonemap == 1) {
-		x = Reinhard(x);
-	}
-	if (tonemap == 2) {
-		x = ACESFilm(x);
-	}
-	if (tonemap == 3) {
-		x = DEUCESBioPhotometric(x);
-	}
+// Naka-Rushton Function, Which Is Used To Model Activation Of Visual Neurons, Is Used For Tonemapping
+float NakaRushton(float x, float L50, float steepness) {
+    // L^n / (L50^n + L^n)
+    return pow(x, steepness) / (pow(L50, steepness) + pow(x, steepness));
+}
+
+// Naka-Rushton Function, Which Is Used To Model Activation Of Visual Neurons, Is Used For Tonemapping
+glm::vec3 NakaRushton(glm::vec3 x, float L50, float steepness) {
+    // L^n / (L50^n + L^n)
+    return glm::pow(x, glm::vec3(steepness)) / (glm::pow(L50, steepness) + glm::pow(x, glm::vec3(steepness)));
+}
+
+float tonemapping(float x, float L50, float steepness, int tonemap) {
+    switch(tonemap) {
+        case 1:
+            x = Reinhard(x);
+            break;
+        case 2:
+            x = ACESFilm(x);
+            break;
+        case 3:
+            glm::vec3 output;
+            output = ACESFitted(glm::vec3(x));
+            x = (output.x + output.y + output.z) / 3.0f;
+            break;
+        case 4:
+            x = DEUCESBioPhotometric(x);
+            break;
+        case 5:
+            x = NakaRushton(x, L50, steepness);
+            break;
+    }
 
 	return x;
 }
 
-glm::vec3 tonemapping(glm::vec3 x, int tonemap) {
-	if (tonemap == 1) {
-		x = Reinhard(x);
-	}
-	if (tonemap == 2) {
-		x = ACESFilm(x);
-	}
-	if (tonemap == 3) {
-		x = DEUCESBioPhotometric(x);
-	}
+glm::vec3 tonemapping(glm::vec3 x, float L50, float steepness, int tonemap) {
+    switch(tonemap) {
+        case 1:
+            x = Reinhard(x);
+            break;
+        case 2:
+            x = ACESFilm(x);
+            break;
+        case 3:
+            x = ACESFitted(x);
+            break;
+        case 4:
+            x = DEUCESBioPhotometric(x);
+            break;
+        case 5:
+            x = NakaRushton(x, L50, steepness);
+            break;
+    }
 
 	return x;
 }
@@ -1100,7 +1169,8 @@ public:
 private:
     GLFWwindow* window;
 	int resolution[2] = {WIDTH, HEIGHT};
-	bool VSync = false;
+	float scale = 1.5f;
+	bool VSync = true;
 
 	VkInstance instance;
 	VkDebugUtilsMessengerEXT debugMessenger;
@@ -1181,6 +1251,7 @@ private:
 	bool isTemporalReproj = false;
 	bool isBloom = true;
 	bool isDepthOfField = true;
+	bool isHDR = false;
 
 	uint32_t currentFrame = 0;
 	int windowFrame = 0;
@@ -1188,15 +1259,18 @@ private:
 	int currentSamples = 0;
 	int res = 1;
 	int workGroupY = -1;
-	int workGroupYSize = (int)std::ceil(resolution[1] / 16.0);
+	int workGroupYSize = (int)std::ceil((float)resolution[1] / SHADER_LOCAL_GROUP_SIZE_Y);
 	int prevWorkGroupYSize = workGroupYSize;
-	int totalWorkGroupY = (int)std::ceil(resolution[1] / (16.0 * workGroupYSize));
+	int totalWorkGroupY = (int)std::ceil((float)resolution[1] / (SHADER_LOCAL_GROUP_SIZE_Y * workGroupYSize));
 	int numSamples = 1000;
 	float frameTime = 0.0166f;
 	float renderTime = 0.0166f;
 	float minFrameTime = MINFRAMETIME;
 	int cameraShotIndex = 1;
 	float cameraSpeed = 1.0f;
+	float SDFRes = 1e-6f;
+	float L50 = 0.316f;
+	float steepness = 2.0f;
 
 	float persistence = 0.0625f;
 	int pathLength = 5;
@@ -1310,7 +1384,7 @@ private:
 
 		std::cout << "Required Instance Extensions:" << std::endl;
 		for(const char* extension : extensions) {
-			//std::cout << "\t" << extension << std::endl;
+			std::cout << "\t" << extension << std::endl;
 		}
 
 		return extensions;
@@ -1444,12 +1518,12 @@ private:
 
 		std::cout << "Available Device Extensions:" << std::endl;
 		for (const VkExtensionProperties& availableExtension : availableExtensions) {
-			//std::cout << "\t" << availableExtension.extensionName << std::endl;
+			std::cout << "\t" << availableExtension.extensionName << std::endl;
 		}
 
 		std::cout << "Required Device Extensions:" << std::endl;
 		for (const char* deviceExtension : deviceExtensions) {
-			//std::cout << "\t" << deviceExtension << std::endl;
+			std::cout << "\t" << deviceExtension << std::endl;
 		}
 
 		std::set<std::string> requiredExtensions(deviceExtensions.begin(), deviceExtensions.end());
@@ -1575,7 +1649,7 @@ private:
 				if (availableFormat.colorSpace == colorSpace.space) {
 					for (const colorFormatName& colorFormat : colorFormats) {
 						if (availableFormat.format == colorFormat.format) {
-							//std::cout << "\t" << colorFormat.name << ", " << colorSpace.name << std::endl;
+							std::cout << "\t" << colorFormat.name << ", " << colorSpace.name << std::endl;
 						}
 					}
 				}
@@ -1583,6 +1657,22 @@ private:
 		}
 
 		VkSurfaceFormatKHR surfaceFormat;
+		if (isHDR) {
+    		for (const VkSurfaceFormatKHR& availableFormat : availableFormats) {
+    			if (availableFormat.format == VK_FORMAT_R16G16B16A16_SFLOAT) {
+    				surfaceFormat = availableFormat;
+    				for (const colorSpaceName& colorSpace : colorSpaces) {
+    					if (surfaceFormat.colorSpace == colorSpace.space) {
+    						std::cout << "Using VK_FORMAT_R16G16B16A16_SFLOAT Format With " << colorSpace.name << " Color Space" << std::endl;
+    						return surfaceFormat;
+    					}
+    				}
+    			}
+    		}
+            std::cout << "HDR Is Not Supported" << std::endl;
+            isHDR = false;
+		}
+
 		for (const VkSurfaceFormatKHR& availableFormat : availableFormats) {
 			if (availableFormat.format == VK_FORMAT_B8G8R8A8_UNORM) {
 				surfaceFormat = availableFormat;
@@ -1604,7 +1694,7 @@ private:
 		for (const VkPresentModeKHR& availablePresentMode : availablePresentModes) {
 			for (const presentModeName& presentMode : presentModes) {
 				if (availablePresentMode == presentMode.mode) {
-					//std::cout << "\t" << presentMode.name << std::endl;
+					std::cout << "\t" << presentMode.name << std::endl;
 					availablePresentModesNames.push_back(presentMode);
 					break;
 				}
@@ -1933,14 +2023,8 @@ private:
 	}
 
 	void CreateGraphicsPipeline() {
-		vertexShaderCode = ReadFile("../src/shader.vert");
-		if (isRunFromExecutables) {
 		vertexShaderCode = ReadFile("./src/shader.vert");
-		}
-		fragmentShaderCode = ReadFile("../src/shader.frag");
-		if (isRunFromExecutables) {
 		fragmentShaderCode = ReadFile("./src/shader.frag");
-		}
 
 		std::array<VkPipelineShaderStageCreateInfo, 2> shaderStages;
 
@@ -2092,10 +2176,7 @@ private:
 	}
 
 	void CreateComputePipeline() {
-		computeShaderCode = ReadFile("../src/shader.comp");
-		if (isRunFromExecutables) {
 		computeShaderCode = ReadFile("./src/shader.comp");
-		}
 
 		InsertSDF();
 
@@ -2578,6 +2659,7 @@ private:
 		style->Colors[ImGuiCol_NavWindowingHighlight]  = ImVec4(1.00f, 1.00f, 1.00f, 0.70f);
 		style->Colors[ImGuiCol_NavWindowingDimBg]      = ImVec4(0.80f, 0.80f, 0.80f, 0.20f);
 		style->Colors[ImGuiCol_ModalWindowDimBg]       = ImVec4(0.80f, 0.80f, 0.80f, 0.35f);
+		//style->ScaleAllSizes(2.0);
 	}
 
 	void InitImGui() {
@@ -2638,7 +2720,7 @@ private:
 	}
 
 	void DefaultScene() {
-		scene = nlohmann::ordered_json::parse(ReadFile("../scenes/scene_0.json"));
+		scene = nlohmann::ordered_json::parse(ReadFile("./scenes/scene_0.json"));
 		sceneName = "scene_0";
 	}
 
@@ -2653,11 +2735,11 @@ private:
     		cameraShots[i].angle.y = scene["camera"]["angle"][i][1];
 
             cameraShots[i].uvCenter[0] = scene["camera"]["uvCenter"][i][0];
-            cameraShots[i].uvCenter[1] = scene["camera"]["uvCenter"][i][0];
+            cameraShots[i].uvCenter[1] = scene["camera"]["uvCenter"][i][1];
 
             cameraShots[i].uvSize = scene["camera"]["uvSize"][i];
 
-    		cameraShots[i].ISO = scene["camera"]["ISO"][i];
+    		cameraShots[i].eV = scene["camera"]["eV"][i];
 
     		cameraShots[i].size = scene["camera"]["size"][i];
 
@@ -2802,7 +2884,7 @@ private:
 
             scene["camera"]["uvSize"][i] = RoundDecimal((double)cameraShots[i].uvSize, 1e5);
 
-		    scene["camera"]["ISO"][i] = cameraShots[i].ISO;
+		    scene["camera"]["eV"][i] = cameraShots[i].eV;
 
 			scene["camera"]["size"][i] = RoundDecimal((double)cameraShots[i].size, 1e5);
 
@@ -3020,12 +3102,14 @@ float sdfmaterial(in vec3 p)
 		ImGuiWindowFlags WinFlags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize;
 
 		{
+			ImGui::GetFont()-> Scale = scale;
+			ImGui::PushFont(ImGui::GetFont());
 			ImGui::Begin("Scene", NULL, WinFlags);
 			ImGui::SetWindowPos(ImVec2(resolution[0] - ImGui::GetWindowWidth(), 0));
 			ImGui::Text("Frame Time: %0.3f ms (%0.1f FPS)", 1000.0f * frameTime, 1.0f / frameTime);
-			ImGui::PlotLines("", framesGraph.data(), (int)framesGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303, 100));
+			ImGui::PlotLines("", framesGraph.data(), (int)framesGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303 * scale, 100 * scale));
 			ImGui::Text("Render Time: %0.3f ms (%0.1f FPS)", 1000.0f * renderTime, 1.0f / renderTime);
-			ImGui::PlotLines("", rendersGraph.data(), (int)rendersGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303, 100));
+			ImGui::PlotLines("", rendersGraph.data(), (int)rendersGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303 * scale, 100 * scale));
 			ImGui::Text("Render Frame: %i", renderFrame);
 			ImGui::Text("Current Sample: %i", currentSamples);
 			ImGui::Text("Camera Angle: (%0.3f, %0.3f)", camera.angle.x, camera.angle.y);
@@ -3038,27 +3122,30 @@ float sdfmaterial(in vec3 p)
 			if (resolution[1] < 256) {
 			    resolution[1] = 256;
 			}
+			ImGui::DragFloat("UI Size", &scale, 0.005f, 0.2f, 5.0f);
 			isReset |= ImGui::DragFloat2("UV Center", camera.uvCenter, 0.005f, -1.0f, 1.0f);
 			isReset |= ImGui::DragFloat("UV Size", &camera.uvSize, 0.005f, 0.0f, 1.0f);
+			isReset |= ImGui::DragFloat("SDF Res", &SDFRes, 1e-4f, 1e-6f, 1e-2f, "%0.6f");
 			isReset |= ImGui::DragInt("Mode", &mode, 0.02f, 0, 4);
 			isReset |= ImGui::Checkbox("Accumulate", &isAccumulate);
 			isReset |= ImGui::Checkbox("Temporal Reproj", &isTemporalReproj);
 			isReset |= ImGui::Checkbox("Bloom", &isBloom);
 			isReset |= ImGui::Checkbox("Depth Of Field", &isDepthOfField);
-			isVSyncChanged = ImGui::Checkbox("VSync", &VSync);
+			isVSyncChanged |= ImGui::Checkbox("HDR", &isHDR);
+			isVSyncChanged |= ImGui::Checkbox("VSync", &VSync);
 			ImGui::Checkbox("Lock Camera", &isCameraLocked);
-			isLoadScene |= ImGui::Button("Load Scene", ImVec2(303, 0));
-			isSaveScene |= ImGui::Button("Save Scene", ImVec2(303, 0));
-			isLoadRender |= ImGui::Button("Load Render", ImVec2(303, 0));
-			isSaveRender |= ImGui::Button("Save Render", ImVec2(303, 0));
-			isRecompile |= ImGui::Button("Recompile", ImVec2(303, 0));
+			isLoadScene |= ImGui::Button("Load Scene", ImVec2(303 * scale, 0));
+			isSaveScene |= ImGui::Button("Save Scene", ImVec2(303 * scale, 0));
+			isLoadRender |= ImGui::Button("Load Render", ImVec2(303 * scale, 0));
+			isSaveRender |= ImGui::Button("Save Render", ImVec2(303 * scale, 0));
+			isRecompile |= ImGui::Button("Recompile", ImVec2(303 * scale, 0));
 			ImGui::Separator();
 
 			if (ImGui::CollapsingHeader("Rendering Settings")) {
     			ImGui::DragFloat("Min Latency", &minFrameTime, 1.0f, 0.0f, 1e7f);
                 isReset |= ImGui::DragInt("Res", &res, 0.02f, 1, 16);
     			isReset |= ImGui::DragInt("Path Length", &pathLength, 0.02f, 1, 100000);
-    			ImGui::DragInt("WorkGroupSize", &prevWorkGroupYSize, 0.02f, 1, (int)std::ceil(resolution[1] / 16.0));
+    			ImGui::DragInt("WorkGroupSize", &prevWorkGroupYSize, 0.02f, 1, (int)std::ceil((float)resolution[1] / SHADER_LOCAL_GROUP_SIZE_Y));
 			}
 
 			ImGui::Separator();
@@ -3070,22 +3157,27 @@ float sdfmaterial(in vec3 p)
 					ItemsTable("None", tonemap, 0, 1, false);
 					ItemsTable("Reinhard", tonemap, 1, 1, false);
 					ItemsTable("ACES Film", tonemap, 2, 1, false);
-					ItemsTable("DEUCES", tonemap, 3, 1, false);
+					ItemsTable("ACES Fitted", tonemap, 3, 1, false);
+					ItemsTable("DEUCES", tonemap, 4, 1, false);
+					ItemsTable("Naka-Rushton", tonemap, 5, 1, false);
 					ImGui::EndTable();
 				}
+
+				ImGui::DragFloat("L50", &L50, 0.01f, 1e-6f, 1e6f);
+				ImGui::DragFloat("Steepness", &steepness, 0.01f, 0.01f, 100.0f, "%0.2f");
 
 				tonemapGraph.clear();
 				for (int i = 1; i < 101; i++) {
 					float x = 0.01f * (float)i;
-					tonemapGraph.push_back(tonemapping(x, tonemap));
+					tonemapGraph.push_back(tonemapping(x, L50, steepness, tonemap));
 				}
 
-				ImGui::PlotLines("", tonemapGraph.data(), (int)tonemapGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303, 100));
+				ImGui::PlotLines("", tonemapGraph.data(), (int)tonemapGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303 * scale, 100 * scale));
 			}
 
 			if (ImGui::CollapsingHeader("Camera")) {
 				isReset |= ImGui::DragFloat("Persistence", &persistence, 0.00025f, 0.00000f, 1.00000f, "%0.5f");
-				isReset |= ImGui::DragInt("ISO", &camera.ISO, 50, 50, 819200);
+				ImGui::DragFloat("eV", &camera.eV, 0.1f, 0.01f, 100.0f, "%0.3f");
 				isReset |= ImGui::DragFloat("Camera Size", &camera.size, 0.001f, 0.001f, 5.0f, "%0.3f");
 				isReset |= ImGui::DragFloat("Aperture Size", &camera.apertureSize, 0.0001f, 0.0001f, 10.0f, "%0.4f");
 				isReset |= ImGui::DragFloat("Aperture Dist", &camera.apertureDist, 0.001f, 0.001f, 10.0f, "%0.3f");
@@ -3106,7 +3198,7 @@ float sdfmaterial(in vec3 p)
     			}
     			ImGui::Separator();
 
-			    if (ImGui::Button("Load Camera Shot", ImVec2(303, 0))) {
+			    if (ImGui::Button("Load Camera Shot", ImVec2(303 * scale, 0))) {
 					if (numShots > 0) {
     					isReset = true;
     					camera = cameraShots[shotSelection];
@@ -3114,17 +3206,17 @@ float sdfmaterial(in vec3 p)
 					}
 				}
 
-				if (ImGui::Button("Save Camera Shot", ImVec2(303, 0))) {
+				if (ImGui::Button("Save Camera Shot", ImVec2(303 * scale, 0))) {
 				    cameraShots[cameraShotIndex - 1] = camera;
 				}
 
-				if (ImGui::Button("Add Camera Shot", ImVec2(303, 0))) {
+				if (ImGui::Button("Add Camera Shot", ImVec2(303 * scale, 0))) {
 				    cameraShots.push_back(camera);
 					shotSelection = numShots;
 					cameraShotIndex = numShots + 1;
 				}
 
-				if (ImGui::Button("Delete Camera Shot", ImVec2(303, 0))) {
+				if (ImGui::Button("Delete Camera Shot", ImVec2(303 * scale, 0))) {
 					int id = shotSelection;
 					if (IsInRange(id, 0, numShots - 1)) {
 						cameraShots.erase(std::next(cameraShots.begin(), id));
@@ -3217,42 +3309,42 @@ float sdfmaterial(in vec3 p)
 				}
 				ImGui::Separator();
 
-				if (ImGui::Button("Add New Sphere", ImVec2(303, 0))) {
+				if (ImGui::Button("Add New Sphere", ImVec2(303 * scale, 0))) {
 					spheres.push_back(newSphere);
 
 					objectSelection = numSpheres;
 					isUpdateUBO = true;
 				}
 
-				if (ImGui::Button("Add New Plane", ImVec2(303, 0))) {
+				if (ImGui::Button("Add New Plane", ImVec2(303 * scale, 0))) {
 					planes.push_back(newPlane);
 
 					objectSelection = numSpheres + numPlanes;
 					isUpdateUBO = true;
 				}
 
-				if (ImGui::Button("Add New Box", ImVec2(303, 0))) {
+				if (ImGui::Button("Add New Box", ImVec2(303 * scale, 0))) {
 					boxes.push_back(newBox);
 
 					objectSelection = numSpheres + numPlanes + numBoxes;
 					isUpdateUBO = true;
 				}
 
-				if (ImGui::Button("Add New Lens", ImVec2(303, 0))) {
+				if (ImGui::Button("Add New Lens", ImVec2(303 * scale, 0))) {
 					lenses.push_back(newLens);
 
 					objectSelection = numSpheres + numPlanes + numBoxes + numLenses;
 					isUpdateUBO = true;
 				}
 
-				if (ImGui::Button("Add New Cyclide", ImVec2(303, 0))) {
+				if (ImGui::Button("Add New Cyclide", ImVec2(303 * scale, 0))) {
 					cyclides.push_back(newCyclide);
 
 					objectSelection = numSpheres + numPlanes + numBoxes + numLenses + numCyclides;
 					isUpdateUBO = true;
 				}
 
-				if (ImGui::Button("Delete Object", ImVec2(303, 0))) {
+				if (ImGui::Button("Delete Object", ImVec2(303 * scale, 0))) {
 					id = objectSelection;
 					if (IsInRange(id, 0, numSpheres - 1)) {
 						spheres.erase(std::next(spheres.begin(), id));
@@ -3306,8 +3398,8 @@ float sdfmaterial(in vec3 p)
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "SDF %i", id + 1);
 					isUpdateUBO |= ImGui::DragFloat3("Position", sdfs[id].pos, 0.01f);
 					isUpdateUBO |= ImGui::DragFloat3("Bounding Box Size", sdfs[id].size, 0.01f, 0.0f, 1e7f);
-					isLoadSDF |= ImGui::Button("Change SDF", ImVec2(303, 0));
-					isSaveSDF |= ImGui::Button("Save SDF", ImVec2(303, 0));
+					isLoadSDF |= ImGui::Button("Change SDF", ImVec2(303 * scale, 0));
+					isSaveSDF |= ImGui::Button("Save SDF", ImVec2(303 * scale, 0));
 				}
 
 				ImGui::Separator();
@@ -3320,7 +3412,7 @@ float sdfmaterial(in vec3 p)
 				}
 				ImGui::Separator();
 
-				if (ImGui::Button("Add New SDF", ImVec2(303, 0))) {
+				if (ImGui::Button("Add New SDF", ImVec2(303 * scale, 0))) {
 					sdfs.push_back(newSDF);
 
 					sdfSelection = numSDFs;
@@ -3328,7 +3420,7 @@ float sdfmaterial(in vec3 p)
 					isRecompile = true;
 				}
 
-				if (ImGui::Button("Delete SDF", ImVec2(303, 0))) {
+				if (ImGui::Button("Delete SDF", ImVec2(303 * scale, 0))) {
 					id = sdfSelection;
 					if (IsInRange(id, 0, numSDFs - 1)) {
 						sdfs.erase(std::next(sdfs.begin(), id));
@@ -3356,7 +3448,7 @@ float sdfmaterial(in vec3 p)
 						materials[materialSelection].reflection[1], materials[materialSelection].reflection[2]));
 					}
 
-					ImGui::PlotLines("", spectrumGraph.data(), (int)spectrumGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303, 100));
+					ImGui::PlotLines("", spectrumGraph.data(), (int)spectrumGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303 * scale, 100 * scale));
 					isUpdateUBO |= ImGui::DragFloat("Peak Lambda", &materials[materialSelection].reflection[0], 1.0f, 0.0f, 1200.0f);
 					isUpdateUBO |= ImGui::DragFloat("Sigma", &materials[materialSelection].reflection[1], 0.5f, 0.0f, 100.0f);
 					bool isInvertBool;
@@ -3438,7 +3530,7 @@ float sdfmaterial(in vec3 p)
 						spectrumGraph.push_back(BlackBodyRadiation(x, lights[lightSelection].emission[0]) / BlackBodyRadiationPeak(lights[lightSelection].emission[0]));
 					}
 
-					ImGui::PlotLines("", spectrumGraph.data(), (int)spectrumGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303, 100));
+					ImGui::PlotLines("", spectrumGraph.data(), (int)spectrumGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303 * scale, 100 * scale));
 					isUpdateUBO |= ImGui::DragFloat("Temperature", &lights[lightSelection].emission[0], 5.0f, 0.0f, 1e5f);
 					isUpdateUBO |= ImGui::DragFloat("Luminosity", &lights[lightSelection].emission[1], 0.1f, 0.0f, 1e5f);
 					ImGui::PopID();
@@ -3499,6 +3591,8 @@ float sdfmaterial(in vec3 p)
 
 			isImGuiWindowFocused = ImGui::IsWindowFocused();
 			ImGui::End();
+			ImGui::GetFont() -> Scale = 1.0f;
+			ImGui::PopFont();
 		}
 
 		ImGui::Render();
@@ -3664,7 +3758,7 @@ float sdfmaterial(in vec3 p)
                 glm::vec3 inColor = glm::vec3(pixels[4*i], pixels[4*i+1], pixels[4*i+2]);
                 inColor = IlluminantEToD65(inColor);
                 inColor = glm::max(XYZToRGB(inColor), glm::vec3(0.0));
-                inColor = tonemapping(inColor, tonemap);
+                inColor = tonemapping(inColor, L50, steepness, tonemap);
                 inColor = glm::vec3(sRGBCompanding(inColor.x), sRGBCompanding(inColor.y), sRGBCompanding(inColor.z));
 
           		pixelsRGB[3*i] = (char)(inColor.x * 255.0);
@@ -3768,9 +3862,9 @@ float sdfmaterial(in vec3 p)
 		vkCmdPushConstants(commandBuffer, computePipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pushConstant), &pushConstant);
 
 		if (currentSamples == 0) {
-		    vkCmdDispatch(commandBuffer, static_cast<uint32_t>(std::ceil(resolution[0] / 16.0)), static_cast<uint32_t>(std::ceil(resolution[1] / 16.0)), 1);
+		    vkCmdDispatch(commandBuffer, static_cast<uint32_t>(std::ceil((float)resolution[0] / SHADER_LOCAL_GROUP_SIZE_X)), static_cast<uint32_t>(std::ceil((float)resolution[1] / SHADER_LOCAL_GROUP_SIZE_Y)), 1);
 		} else {
-		    vkCmdDispatch(commandBuffer, static_cast<uint32_t>(std::ceil(resolution[0] / 16.0)), static_cast<uint32_t>(workGroupYSize), 1);
+		    vkCmdDispatch(commandBuffer, static_cast<uint32_t>(std::ceil((float)resolution[0] / SHADER_LOCAL_GROUP_SIZE_X)), static_cast<uint32_t>(workGroupYSize), 1);
 		}
 
 		if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
@@ -3998,12 +4092,15 @@ float sdfmaterial(in vec3 p)
 		pushConstant.FPS = 1.0f / frameTime;
 		pushConstant.persistence = persistence;
 		pushConstant.pathLength = pathLength;
-		pushConstant.ISO = camera.ISO;
+		pushConstant.eV = camera.eV;
 		pushConstant.cameraSize = camera.size;
 		pushConstant.apertureSize = camera.apertureSize;
 		pushConstant.apertureDist = camera.apertureDist;
 		pushConstant.focalDistance = camera.focalDistance;
-		pushConstant.flags = (tonemap & 0xF) | ((mode & 0xF) << 4) | ((isAccumulate ? 1 : 0) << 8) | ((isTemporalReproj ? 1 : 0) << 9) | ((isBloom ? 1 : 0) << 10) | ((isDepthOfField ? 1 : 0) << 11);
+		pushConstant.flags = (tonemap & 0xF) | ((mode & 0xF) << 4) | ((int)isAccumulate << 8) | ((int)isTemporalReproj << 9) | ((int)isBloom << 10) | ((int)isDepthOfField << 11) | ((int)isHDR << 12);
+		pushConstant.SDFRes = SDFRes;
+		pushConstant.L50 = L50;
+		pushConstant.steepness = steepness;
 	}
 
 	void RecompileComputeShaders() {
@@ -4257,7 +4354,7 @@ float sdfmaterial(in vec3 p)
 					}
 
                     workGroupYSize = prevWorkGroupYSize;
-				    totalWorkGroupY = (int)std::ceil(resolution[1] / (16.0 * workGroupYSize));
+				    totalWorkGroupY = (int)std::ceil((float)resolution[1] / (SHADER_LOCAL_GROUP_SIZE_Y * workGroupYSize));
 
 					windowFrame += 1;
                     renderFrame += 1;

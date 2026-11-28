@@ -1,4 +1,4 @@
-add_library(imgui
+add_library(imgui STATIC
     imgui.cpp
     imgui_demo.cpp
     imgui_draw.cpp

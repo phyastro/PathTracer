@@ -1,2 +1,1 @@
-cd build
-PathTracer.exe
+"build/PathTracer.exe"

@@ -37,9 +37,9 @@
             1.0,
             1.0
         ],
-        "ISO": [
-            1600,
-            1600
+        "eV": [
+            1.0,
+            1.0
         ],
         "size": [
             0.057,
@@ -180,7 +180,7 @@
                 4.0,
                 3.0
             ],
-            "glsl": "float sdf(in vec3 p)\r\n{\r\n    float s1 = length(p) - 1.0;\r\n    float s2 = length(vec3(p.x, p.y - 1.0, p.z)) - 0.7;\r\n    float s3 = length(vec3(p.x - 0.25, p.y - 1.25, p.z - 0.5)) - 0.25;\r\n    float s4 = length(vec3(p.x + 0.25, p.y - 1.25, p.z - 0.5)) - 0.25;\r\n    return smin(smin(smin(s1, s2), s3), s4);\r\n}\r\n\r\nfloat sdfmaterial(in vec3 p)\r\n{\r\n    vec2 s1 = vec2(length(p) - 1.0, 3.0);\r\n    vec2 s2 = vec2(length(vec3(p.x, p.y - 1.0, p.z)) - 0.7, 4.0);\r\n    vec2 s3 = vec2(length(vec3(p.x - 0.25, p.y - 1.25, p.z - 0.5)) - 0.25, 5.0);\r\n    vec2 s4 = vec2(length(vec3(p.x + 0.25, p.y - 1.25, p.z - 0.5)) - 0.25, 5.0);\r\n    return smin(smin(smin(s1, s2), s3), s4).y;\r\n}\r\n"
+            "glsl": "float sdf(in vec3 p)\r\n{\r\n    float s1 = length(p) - 1.0;\r\n    float s2 = length(vec3(p.x, p.y - 1.0, p.z)) - 0.7;\r\n    float s3 = length(vec3(p.x - 0.25, p.y - 1.25, p.z - 0.5)) - 0.25;\r\n    float s4 = length(vec3(p.x + 0.25, p.y - 1.25, p.z - 0.5)) - 0.25;\r\n    return smin(smin(smin(s1, s2, 0.02), s3, 0.02), s4, 0.02);\r\n}\r\n\r\nfloat sdfmaterial(in vec3 p)\r\n{\r\n    vec2 s1 = vec2(length(p) - 1.0, 4.0);\r\n    vec2 s2 = vec2(length(vec3(p.x, p.y - 1.0, p.z)) - 0.7, 5.0);\r\n    vec2 s3 = vec2(length(vec3(p.x - 0.25, p.y - 1.25, p.z - 0.5)) - 0.25, 6.0);\r\n    vec2 s4 = vec2(length(vec3(p.x + 0.25, p.y - 1.25, p.z - 0.5)) - 0.25, 6.0);\r\n    return smin(smin(smin(s1, s2, 0.02), s3, 0.02), s4, 0.02).y;\r\n}\r\n"
         }
     ],
     "material": [

@@ -7,6 +7,7 @@ precision highp float;
 #define MINDIST 1e-5
 #define MAXDIST 1e5
 #define PI 3.141592653589792623810034526344
+#define INVPI 0.31830988618379073381
 #define ONEBYTHREE 0.3333333
 #define MAX_OBJECTS_SIZE 1024
 #define MAX_SDFS_SIZE 768
@@ -14,7 +15,10 @@ precision highp float;
 #define MAX_LIGHTS_SIZE 128
 #define MAX_LIGHTIDS_SIZE 64
 
-layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+const uint SHADER_LOCAL_GROUP_SIZE_X = 16;
+const uint SHADER_LOCAL_GROUP_SIZE_Y = 16;
+
+layout(local_size_x = SHADER_LOCAL_GROUP_SIZE_X, local_size_y = SHADER_LOCAL_GROUP_SIZE_Y, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) uniform ubo {
     float numObjects[7];
@@ -46,12 +50,15 @@ layout(push_constant) uniform PushConstants {
     float FPS;
     float persistence;
     int pathLength;
-    int ISO;
+    float eV;
     float cameraSize;
     float apertureSize;
     float apertureDist;
     float focalDistance;
     int flags;
+    float SDFRes;
+    float L50;
+    float steepness;
 };
 
 int tonemap = flags & 0xF;
@@ -266,6 +273,36 @@ void GetLightMix(inout light lt, in float lightID) {
     UnpackLight(lt, int(lightID));
 }
 
+// https://www.pcg-random.org/
+void PCG32(inout uint seed) {
+    uint state = seed * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    seed = (word >> 22u) ^ word;
+}
+
+float RandomFloatPCG32(inout uint seed) {
+    PCG32(seed);
+    return float(seed) / 0xFFFFFFFFu;
+}
+
+uint GenerateSeed(in ivec2 xy) {
+    // Actually This Is Not The Correct Way To Generate Seed
+    // This Is The Correct Implementation Which Has No Overlapping:
+    /* uint seed = (resolution.x * resolution.y) * renderFrame;  seed += xy.x + resolution.x * xy.y;*/
+    // But Because This Seed Crosses 32-Bit Limit Quickly, And Implementing In 64-Bit Makes Path Tracer Much Slower,
+    // That's Why I Implemented This Trick. Even If Pixels Seed Overlap With Other Pixels Somewhere, It Won't Affect The Result
+    uint seed = uint(renderFrame);
+    PCG32(seed);
+    seed += uint(abs(xy.x) + resolution.x * abs(xy.y));
+    return seed;
+}
+
+float hash(in vec2 xy) {
+    //uint seed = uint(mod(xy.x + 2880 * xy.y, 4294967295u));
+    uint seed = uint(mod(128 * xy.x + 2880 * xy.y + 29382209u, 4294967295u));
+    return RandomFloatPCG32(seed);
+}
+
 void SortMinMax(inout vec3 t1, inout vec3 t2) {
     vec3 temp_t1 = t1;
     vec3 temp_t2 = t2;
@@ -358,7 +395,7 @@ bool BoxIntersection(in Ray ray, in box object, inout float hitdist, inout vec3 
     SortMinMax(tMin, tMax);
     float t1 = max(max(tMin.x, tMin.y), tMin.z);
     float t2 = min(min(tMax.x, tMax.y), tMax.z);
-    float t = (t1 < 0.0) ? t2 : t1;
+    float t = (t1 < 1e-4) ? t2 : t1;
     // Ray Didn't Intersect If (tMin.x > tMax.y) || (tMin.x > tMax.z) || (tMin.y > tMax.x) || (tMin.y > tMax.z) || (tMin.z > tMax.x) || (tMin.z > tMax.y)
     // Or If t1 And t2 Were Negative
     if ((t1 > t2) || (t < 1e-4)) {
@@ -703,8 +740,7 @@ float minMaterial(float x, float y, float material1, float material2) {
 }
 
 // https://iquilezles.org/articles/smin/
-float smin(in float x, in float y) {
-    float k = 0.02;
+float smin(in float x, in float y, in float k) {
     k *= 6.0;
     float h = max(k - abs(x - y), 0.0) / k;
     float m = h * h * h * 0.5;
@@ -712,8 +748,7 @@ float smin(in float x, in float y) {
     return min(x, y) - s;
 }
 
-vec2 smin(in vec2 x, in vec2 y) {
-    float k = 0.02;
+vec2 smin(in vec2 x, in vec2 y, in float k) {
     k *= 6.0;
     float h = max(k - abs(x.x - y.x), 0.0) / k;
     float m = h * h * h * 0.5;
@@ -739,7 +774,7 @@ float SDFMATERIAL(in vec3 p, in uint set1, in uint set2, in uint set3, in uint s
 }
 
 vec3 CalculateNumericalSDFNormals(in vec3 p, in uint set1, in uint set2, in uint set3, in uint set4) {
-    float epsilon = 1e-6;
+    float epsilon = 1e-3;
     vec2 h = vec2(epsilon, 0.0);
     // Normal = Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
     return normalize(vec3(
@@ -834,7 +869,7 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout flo
             continue;
         }
         // Minimum Distance
-        if (abs(radius) < 1e-6) {
+        if (abs(radius) < SDFRes) {
             break;
         }
         // Bounding Box Check
@@ -965,30 +1000,6 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
     return hitdist;
 }
 
-// https://www.pcg-random.org/
-void PCG32(inout uint seed) {
-    uint state = seed * 747796405u + 2891336453u;
-    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    seed = (word >> 22u) ^ word;
-}
-
-float RandomFloatPCG32(inout uint seed) {
-    PCG32(seed);
-    return float(seed) / 0xFFFFFFFFu;
-}
-
-uint GenerateSeed(in ivec2 xy) {
-    // Actually This Is Not The Correct Way To Generate Seed
-    // This Is The Correct Implementation Which Has No Overlapping:
-    /* uint seed = (resolution.x * resolution.y) * renderFrame;  seed += xy.x + resolution.x * xy.y;*/
-    // But Because This Seed Crosses 32-Bit Limit Quickly, And Implementing In 64-Bit Makes Path Tracer Much Slower,
-    // That's Why I Implemented This Trick. Even If Pixels Seed Overlap With Other Pixels Somewhere, It Won't Affect The Result
-    uint seed = uint(renderFrame);
-    PCG32(seed);
-    seed += uint(xy.x + resolution.x * xy.y);
-    return seed;
-}
-
 float SampleHeroWavelength(in float l_min, in float l_max, inout uint seed) {
     // Uniform Inverted CDF For Sampling
     return mix(l_min, l_max, RandomFloatPCG32(seed));
@@ -1038,7 +1049,7 @@ float CosineDirectionPDF(in float cosTheta) {
     // Idea: Integrating Over Cosine PDF Must Give 1
     // Solution: Divide Cosine By Pi
     // Note: Integrating Equation Is Solid Angle. Must Insert PDF Inside Integrals To Normalize
-    return cosTheta / PI;
+    return cosTheta * INVPI;
 }
 
 vec3 SampleCosineUnitCone(inout uint seed, in float cosThetaMax) {
@@ -1104,11 +1115,66 @@ float RefractiveIndexBK7Glass(in float l) {
     return sqrt(n2);
 }
 
+/*
+------------ Reference ------------
+// https://google.github.io/filament/Filament.md.html
+float D_GGX(float NoH, float a) {
+    float a2 = a * a;
+    float f = (NoH * a2 - NoH) * NoH + 1.0;
+    return a2 / (PI * f * f);
+}
+
+vec4 F_Schlick(float u, vec4 f0) {
+    return f0 + (vec4(1.0) - f0) * pow(1.0 - u, 5.0);
+}
+
+float V_SmithGGXCorrelated(float NoV, float NoL, float a) {
+    float a2 = a * a;
+    float GGXL = NoV * sqrt((-NoL * a2 + NoL) * NoL + a2);
+    float GGXV = NoL * sqrt((-NoV * a2 + NoV) * NoV + a2);
+    return 0.5 / (GGXV + GGXL);
+}
+
+float Fd_Lambert() {
+    return 1.0 / PI;
+}
+
 vec4 EvaluateBRDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat) {
     // Evaluate The BRDF
-    // Lambertian BRDF For Diffuse Surface
-    vec4 diffuse = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z)) / PI;
-    return diffuse;
+    inDir = -inDir;
+    vec3 h = normalize(outDir + inDir);
+
+    float NoV = abs(dot(normal, outDir)) + 1e-5;
+    float NoL = clamp(dot(normal, inDir), 0.0, 1.0);
+    float NoH = clamp(dot(normal, h), 0.0, 1.0);
+    float LoH = clamp(dot(inDir, h), 0.0, 1.0);
+
+    // perceptually linear roughness to roughness (see parameterization)
+    float perceptualRoughness = 0.2;
+    float roughness = perceptualRoughness * perceptualRoughness;
+
+    float D = D_GGX(NoH, roughness);
+    vec4 F = F_Schlick(LoH, vec4(1.0));
+    float V = V_SmithGGXCorrelated(NoV, NoL, roughness);
+
+    // specular BRDF
+    vec4 Fr = (D * V) * F;
+
+    // diffuse BRDF
+    vec4 diffuseColor = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
+    vec4 Fd = diffuseColor * Fd_Lambert();
+
+    return Fd * 0.5 + 0.5 * Fr;
+}
+*/
+
+vec4 EvaluateBRDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat) {
+    // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
+    // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
+    // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
+    // The Out-Radiance / In-Radiance Should be Reflectance
+    vec4 reflectance = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
+    return reflectance * INVPI;
 }
 
 vec3 SampleBRDF(in vec3 inDir, in vec3 normal, inout uint seed) {
@@ -1631,7 +1697,7 @@ vec4 Scene(in ivec2 xy) {
     float hitdist = MAXDIST;
     vec3 hitpos = vec3(0.0);
 
-    if (isTemporalReproj || (mode != 0)) {
+    if ((isTemporalReproj) || (mode != 0)) {
         hitdist = Intersection(ray, normal, materialID, lightID, objectID, iterations);
         hitpos = ray.origin + ray.dir * hitdist;
         color.w = hitdist;
@@ -1682,9 +1748,6 @@ vec4 Scene(in ivec2 xy) {
         // Trace Path In The Scene
         vec4 radiance = TracePath(l, ray, seed);
         color.xyz += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
-        // Simulate Exposure Variance Depending On Aperture Size And ISO
-        // (6.25 * 10^-6) * 1.16 = 7.25 * 10^-6
-        color.xyz *= 7.25 * 1e-6 * ISO;
         if (bloom) {
             color.xyz *= factor / 1.16;
         }
@@ -1700,6 +1763,7 @@ vec4 Scene(in ivec2 xy) {
 
     if (mode == 3) {
         color.xyz = fma(normal, vec3(0.5), vec3(0.5));
+        //color.xyz = vec3(hash(xy));
     }
 
     if (mode == 4) {
@@ -1711,24 +1775,23 @@ vec4 Scene(in ivec2 xy) {
         }
     }
 
-    // Don't Include NaN Values
-    if (color.x != color.x) {
-        return vec4(0.0);
-    }
-    if (color.y != color.y) {
-        return vec4(0.0);
-    }
-    if (color.z != color.z) {
-        return vec4(0.0);
-    }
-    if (color.w != color.w) {
-        return vec4(0.0);
+    if (isUsePrevSamples) {
+        Accumulate(inColor.xyz, color.xyz, temporalAccumulateAmount);
     }
 
-    if (!isUsePrevSamples) {
-        temporalAccumulateAmount = 0.0;
+    // Don't Include NaN Values
+    if (color.x != color.x) {
+        color.x = 0.0;
     }
-    Accumulate(inColor.xyz, color.xyz, temporalAccumulateAmount);
+    if (color.y != color.y) {
+        color.y = 0.0;
+    }
+    if (color.z != color.z) {
+        color.z = 0.0;
+    }
+    if (color.w != color.w) {
+        color.w = MAXDIST;
+    }
 
     return color;
 }
@@ -1736,7 +1799,7 @@ vec4 Scene(in ivec2 xy) {
 void main() {
     int offset = 0;
     if (currentSamples > 0) {
-        offset = 16 * workGroupYSize * workGroupY;
+        offset = int(SHADER_LOCAL_GROUP_SIZE_Y * workGroupYSize * workGroupY);
     }
     ivec2 globalInvocationID = ivec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y + offset);
     if ((globalInvocationID.x >= resolution.x) || (globalInvocationID.y >= resolution.y)) {

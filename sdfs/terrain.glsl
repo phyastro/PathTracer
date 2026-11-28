@@ -1,10 +1,27 @@
 
-float terrian(in float x) {
-    return sin(0.0625 * x) + sin(0.125 * (x + 10.0)) + 0.25 * sin(0.25 * x) + 0.125 * sin(0.5 * x) + 0.25 * sin(x) + 0.25 * sin(2.0 * x + 1.0) + 0.125 * sin(4.0 * x + 2.0) + 0.0625 * sin(8.0 * x + 1.0) + 0.03125 * sin(16.0 * x + 5.0) + 0.015625 * sin(32.0 * x) + 0.0078125 * sin(64.0 * x);
+float valueNoise(vec2 uv) {
+	vec2 i = floor(uv);
+	vec2 p = fract(uv);
+	float a = hash(i);
+	float b = hash(i + vec2(1.0, 0.0));
+	float c = hash(i + vec2(0.0, 1.0));
+	float d = hash(i + vec2(1.0, 1.0));
+    vec2 u = p * p * p * (p * (6.0 * p - 15.0) + 10.0);
+    float n1 = mix(a, c, u.y);
+	float n2 = mix(b, d, u.y);
+	return mix(n1, n2, u.x);
+}
+
+float terrian(in vec2 xz) {
+    float noise = 0.0;
+    for (int i = -3; i < 10; i++) {
+        noise += valueNoise(xz * pow(2.0, i)) * pow(2.0, -i);
+    }
+    return noise;
 }
 
 float sdf(in vec3 p) {
-    return p.y - (terrian(p.x) + terrian(p.z));
+    return smin(0.5 * (p.y - terrian(p.xz)), p.y - 9.0, 1.0);
 }
 
 float sdfmaterial(in vec3 p)

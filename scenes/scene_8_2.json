@@ -1,0 +1,100 @@
+{
+    "camera": {
+        "numShots": 1,
+        "position": [
+            [
+                -9.29663,
+                12.48001,
+                10.72711
+            ]
+        ],
+        "angle": [
+            [
+                66.43709,
+                -23.36801
+            ]
+        ],
+        "uvCenter": [
+            [
+                0.0,
+                0.0
+            ]
+        ],
+        "uvSize": [
+            1.0
+        ],
+        "eV": [
+            11.875
+        ],
+        "size": [
+            0.057
+        ],
+        "apertureSize": [
+            0.0025
+        ],
+        "apertureDistance": [
+            0.05
+        ],
+        "focalDistance": [
+            3.0
+        ]
+    },
+    "sphere": [
+        {
+            "position": [
+                20.0,
+                40.01,
+                -30.0
+            ],
+            "radius": 3.0,
+            "materialID": 1,
+            "lightID": 1
+        }
+    ],
+    "sdf": [
+        {
+            "position": [
+                0.0,
+                0.0,
+                0.0
+            ],
+            "boundingSize": [
+                100.0,
+                100.0,
+                100.0
+            ],
+            "glsl": "\nfloat valueNoise(vec2 uv) {\n\tvec2 i = floor(uv);\n\tvec2 p = fract(uv);\n\tfloat a = hash(i);\n\tfloat b = hash(i + vec2(1.0, 0.0));\n\tfloat c = hash(i + vec2(0.0, 1.0));\n\tfloat d = hash(i + vec2(1.0, 1.0));\n    vec2 u = p * p * p * (p * (6.0 * p - 15.0) + 10.0);\n    float n1 = mix(a, c, u.y);\n\tfloat n2 = mix(b, d, u.y);\n\treturn mix(n1, n2, u.x);\n}\n\nfloat terrian(in vec2 xz) {\n    float noise = 0.0;\n    for (int i = -3; i < 10; i++) {\n        noise += valueNoise(xz * pow(2.0, i)) * pow(2.0, -i);\n    }\n    return noise;\n}\n\nfloat sdf(in vec3 p) {\n    return 0.5 * (p.y - terrian(p.xz));\n}\n\nfloat sdfmaterial(in vec3 p)\n{\n    return 0.0;\n}\n"
+        }
+    ],
+    "material": [
+        {
+            "reflection": {
+                "peakWavelength": 550.0,
+                "sigma": 100.0,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 470.0,
+                "sigma": 6.0,
+                "isInvert": false
+            }
+        },
+        {
+            "reflection": {
+                "peakWavelength": 650.0,
+                "sigma": 5.0,
+                "isInvert": false
+            }
+        }
+    ],
+    "light": [
+        {
+            "emission": {
+                "temperature": 5500.0,
+                "luminosity": 12.5
+            }
+        }
+    ]
+}
