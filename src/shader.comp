@@ -14,6 +14,7 @@ precision highp float;
 #define MAX_MATERIALS_SIZE 783
 #define MAX_LIGHTS_SIZE 128
 #define MAX_LIGHTIDS_SIZE 64
+#define OBJECT_STACK_SIZE 8
 
 #define BXDF_DIFFUSE 1
 #define BXDF_SPECULAR 2
@@ -146,6 +147,11 @@ struct material {
 
 struct light {
     vec2 emission;
+};
+
+struct stack {
+    int objectID;
+    int materialID;
 };
 
 int D2ToD1(in ivec2 coords, inout bool isInRange) {
@@ -1211,6 +1217,12 @@ vec3 Refract(in vec3 wi, in vec3 normal, in float eta) {
     return wt;
 }
 
+bool isTotalInternalReflection(in float cosi, in float eta) {
+    // Here eta = Transmitted / Incidence Medium Refractive Index
+    eta = 1.0 / eta;
+    return (((1.0 - cosi * cosi) * eta * eta) <= 1.0) ? false : true;
+}
+
 float FresnelDielectricReflectance(in float cosi, in float eta) {
     // Here eta = Transmitted / Incidence Medium Refractive Index
     // Here When Angle Is More Than Critical Angle, Set Reflectance = 1, Which Means Total Internal Reflection
@@ -1544,7 +1556,7 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
     return vec4(0.0);
 }
 
-vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBRDFWeight, inout bool isTerminate) {
+vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBRDFWeight, inout bool isTerminate, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
     // Traces A Ray Along The Given Origin And Direction Then Calculates Light Interactions
     vec4 radiance = vec4(0.0);
     float hitdist = MAXDIST;
@@ -1563,16 +1575,67 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
     light lt;
     GetMaterialMix(mat, materialID);
     GetLightMix(lt, lightID);
-    float refractiveIndex = (isOutside == 1) ? mat.refractiveIndex : (1.0 / mat.refractiveIndex);
+    // Intersection Of Two Different Refractive Index Refracting Objects Is Not Allowed
+    // But Now We Can Put One Refracting Object Inside Another
+    // But Note That Camera Inside A Refracting Object Won't Work Out Since We Assume Refractive Index Initially Is 1.0
+    float refractiveIndex = 1.0;
+    if (isOutside == 1) {
+        float prevRefractiveIndex = 1.0;
+        if (objectStackSize > 0) {
+            prevRefractiveIndex = materials[6 * objectStack[objectStackSize - 1].materialID + 4];
+        }
+        refractiveIndex = mat.refractiveIndex / prevRefractiveIndex;
+    } else {
+        float nextRefractiveIndex = 1.0;
+        if (objectStackSize > 1) {
+            nextRefractiveIndex = materials[6 * objectStack[objectStackSize - 2].materialID + 4];
+        }
+        refractiveIndex = nextRefractiveIndex / mat.refractiveIndex;
+    }
     uint bxdfFlags = BXDF_DIFFUSE;
     if (mat.roughness < 0.5) {
         bxdfFlags = BXDF_SPECULAR;
     }
     if (mat.transmittance > 0.5) {
+        // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
+        /*if (isTotalInternalReflection(dot(inRay.dir, normal), refractiveIndex)) {
+            bxdfFlags = BXDF_SPECULAR;
+        } else {
+            bxdfFlags = BXDF_TRANSMIT;
+        }*/
         if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(dot(inRay.dir, normal), refractiveIndex)) {
             bxdfFlags = BXDF_SPECULAR;
         } else {
             bxdfFlags = BXDF_TRANSMIT;
+        }
+    }
+    if (bxdfFlags == BXDF_TRANSMIT) {
+        bool isObjectIDFound = false;
+        int stackID = -1;
+        for (int i = 0; i < OBJECT_STACK_SIZE; i++) {
+            if (objectStack[i].objectID == -1) {
+                if (isOutside == 1) {
+                    objectStack[i].objectID = objectID;
+                    objectStack[i].materialID = int(materialID);
+                    objectStackSize++;
+                }
+                break;
+            }
+            if (objectStack[i].objectID == objectID) {
+                isObjectIDFound = true;
+                stackID = i;
+                break;
+            }
+        }
+        if (isObjectIDFound && (isOutside == -1)) {
+            for (int i = (stackID + 1); i < OBJECT_STACK_SIZE; i++) {
+                objectStack[i - 1] = objectStack[i];
+                if (objectStack[i].objectID == -1) {
+                    break;
+                }
+            }
+            objectStack[OBJECT_STACK_SIZE - 1] = stack(-1, -1);
+            objectStackSize--;
         }
     }
     Ray outRay = inRay;
@@ -1622,8 +1685,13 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
     vec4 rayradiance = vec4(1.0);
     float MISBRDFWeight = 1.0;
     bool isTerminate = false;
+    int objectStackSize = 0;
+    stack objectStack[OBJECT_STACK_SIZE];
+    for (int i = 0; i < OBJECT_STACK_SIZE; i++) {
+        objectStack[i] = stack(-1, -1);
+    }
     for (int i = 0; i < pathLength; i++) {
-        radiance += TraceRay(l, rayradiance, ray, seed, MISBRDFWeight, isTerminate);
+        radiance += TraceRay(l, rayradiance, ray, seed, MISBRDFWeight, isTerminate, objectStack, objectStackSize);
         if (isTerminate) {
             break;
         }
@@ -1871,10 +1939,10 @@ vec4 Scene(in ivec2 xy) {
         float l_h = SampleHeroWavelength(360.0, 800.0, seed);
         vec4 l = SampleWavelengths(l_h);
         // Reciprocal Of Number Of Wavelengths Per Ray
-        float invNuml = 1.0;
+        float invNuml = 0.25;
         // Trace Path In The Scene
-        vec4 radiance = TracePath(vec4(l_h), ray, seed);
-        color.xyz += (radiance.x * WaveToXYZ(l_h)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
+        vec4 radiance = TracePath(l, ray, seed);
+        color.xyz += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
         if (bloom) {
             color.xyz *= factor / 1.16;
         }
