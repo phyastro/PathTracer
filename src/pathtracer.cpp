@@ -163,6 +163,9 @@ struct sdf {
 
 struct material {
 	float reflection[3];
+	float roughness;
+	float refractiveIndex;
+	float transmittance;
 };
 
 struct light {
@@ -2857,6 +2860,9 @@ private:
 			materials[i].reflection[0] = scene["material"][i]["reflection"]["peakWavelength"];
 			materials[i].reflection[1] = scene["material"][i]["reflection"]["sigma"];
 			materials[i].reflection[2] = (float)scene["material"][i]["reflection"]["isInvert"];
+			materials[i].roughness = scene["material"][i]["roughness"];
+			materials[i].refractiveIndex = scene["material"][i]["refractiveIndex"];
+			materials[i].transmittance = scene["material"][i]["transmittance"];
 		}
 
 		lights.resize(scene["light"].size());
@@ -2993,6 +2999,9 @@ private:
 			scene["material"][i]["reflection"]["peakWavelength"] = RoundDecimal((double)materials[i].reflection[0], 1e5);
 			scene["material"][i]["reflection"]["sigma"] = RoundDecimal((double)materials[i].reflection[1], 1e5);
 			scene["material"][i]["reflection"]["isInvert"] = (bool)materials[i].reflection[2];
+			scene["material"][i]["roughness"] = RoundDecimal((double)materials[i].roughness, 1e5);
+			scene["material"][i]["refractiveIndex"] = RoundDecimal((double)materials[i].refractiveIndex, 1e5);
+			scene["material"][i]["transmittance"] = RoundDecimal((double)materials[i].transmittance, 1e5);
 		}
 
 		for (size_t i = 0; i < lights.size(); i++) {
@@ -3438,9 +3447,8 @@ float sdfmaterial(in vec3 p)
 			if (ImGui::CollapsingHeader("Materials")) {
 				if (IsInRange(materialSelection, 0, numMaterials - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Material %i", materialSelection + 1);
+					ImGui::PushID("Materials");
 					ImGui::Text("Reflection");
-					ImGui::PushID("Reflection");
-
 					spectrumGraph.clear();
 					for (int i = 1; i < 101; i++) {
 						float x = 0.01f * float(i) * 330.0f + 390.0f;
@@ -3455,6 +3463,11 @@ float sdfmaterial(in vec3 p)
 					isInvertBool = (bool)materials[materialSelection].reflection[2];
 					isUpdateUBO |= ImGui::Checkbox("Invert", &isInvertBool);
 					materials[materialSelection].reflection[2] = (float)isInvertBool;
+
+					ImGui::Text("Other Properties");
+					isUpdateUBO |= ImGui::DragFloat("Roughness", &materials[materialSelection].roughness, 0.005f, 0.0f, 1.0f, "%.3f");
+					isUpdateUBO |= ImGui::DragFloat("Refractive Index", &materials[materialSelection].refractiveIndex, 0.01f, 1.0f, 3.0f, "%.2f");
+					isUpdateUBO |= ImGui::DragFloat("Transmittance", &materials[materialSelection].transmittance, 0.005f, 0.0f, 1.0f, "%.3f");
 					ImGui::PopID();
 				}
 				ImGui::Separator();
@@ -4036,6 +4049,9 @@ float sdfmaterial(in vec3 p)
 				materialsArray.push_back(materials[i].reflection[0]);
 				materialsArray.push_back(materials[i].reflection[1]);
 				materialsArray.push_back(materials[i].reflection[2]);
+				materialsArray.push_back(materials[i].roughness);
+				materialsArray.push_back(materials[i].refractiveIndex);
+				materialsArray.push_back(materials[i].transmittance);
 			}
 
 			for (int i = 0; i < MAX_MATERIALS_SIZE; i++) {

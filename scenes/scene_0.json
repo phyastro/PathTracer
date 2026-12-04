@@ -193,21 +193,30 @@
                 "peakWavelength": 550.0,
                 "sigma": 100.0,
                 "isInvert": false
-            }
+            },
+            "roughness": 1.0,
+            "refractiveIndex": 1.0,
+            "transmittance": 0.0
         },
         {
             "reflection": {
                 "peakWavelength": 470.0,
                 "sigma": 6.0,
                 "isInvert": false
-            }
+            },
+            "roughness": 1.0,
+            "refractiveIndex": 1.0,
+            "transmittance": 0.0
         },
         {
             "reflection": {
                 "peakWavelength": 650.0,
                 "sigma": 5.0,
                 "isInvert": false
-            }
+            },
+            "roughness": 1.0,
+            "refractiveIndex": 1.0,
+            "transmittance": 0.0
         }
     ],
     "light": [

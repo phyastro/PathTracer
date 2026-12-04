@@ -4,7 +4,7 @@
 
 precision highp float;
 
-#define MINDIST 1e-5
+#define MINDIST 1e-4
 #define MAXDIST 1e5
 #define PI 3.141592653589792623810034526344
 #define INVPI 0.31830988618379073381
@@ -14,6 +14,10 @@ precision highp float;
 #define MAX_MATERIALS_SIZE 783
 #define MAX_LIGHTS_SIZE 128
 #define MAX_LIGHTIDS_SIZE 64
+
+#define BXDF_DIFFUSE 1
+#define BXDF_SPECULAR 2
+#define BXDF_TRANSMIT 4
 
 const uint SHADER_LOCAL_GROUP_SIZE_X = 16;
 const uint SHADER_LOCAL_GROUP_SIZE_Y = 16;
@@ -135,6 +139,9 @@ struct sdf {
 
 struct material {
     vec3 reflection;
+    float roughness;
+    float refractiveIndex;
+    float transmittance;
 };
 
 struct light {
@@ -235,10 +242,13 @@ void UnpackSDF(inout sdf object, in int index) {
 
 void UnpackMaterial(inout material mat, in int index) {
     // Unpack Material From Materials Array
-    index *= 3;
+    index *= 6;
     mat.reflection.x = materials[index];
     mat.reflection.y = materials[index + 1];
     mat.reflection.z = materials[index + 2];
+    mat.roughness = materials[index + 3];
+    mat.refractiveIndex = materials[index + 4];
+    mat.transmittance = materials[index + 5];
 }
 
 void UnpackLight(inout light lt, in int index) {
@@ -266,6 +276,9 @@ void GetMaterialMix(inout material mat, in float materialID) {
     mat.reflection.x = mix(material1.reflection.x, material2.reflection.x, x);
     mat.reflection.y = mix(material1.reflection.y, material2.reflection.y, x);
     mat.reflection.z = mix(material1.reflection.z, material2.reflection.z, x);
+    mat.roughness = mix(material1.roughness, material2.roughness, x);
+    mat.refractiveIndex = mix(material1.refractiveIndex, material2.refractiveIndex, x);
+    mat.transmittance = mix(material1.transmittance, material2.transmittance, x);
 }
 
 void GetLightMix(inout light lt, in float lightID) {
@@ -336,28 +349,26 @@ vec2 RayIntersectAABB(in vec3 origin, in vec3 invdir, in box object) {
     return vec2(t1, t2);
 }
 
-bool SphereIntersection(in Ray ray, in sphere object, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID) {
+bool SphereIntersection(in Ray ray, in sphere object, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID) {
     // Ray-Intersection Of Sphere
     // Built By Solving The Equation: x^2 + y^2 + z^2 = r^2
     vec3 localorigin = ray.origin - object.pos;
     float b = 2.0 * dot(ray.dir, localorigin);
     float c = dot(localorigin, localorigin) - (object.radius * object.radius);
     float discriminant = b * b - 4.0 * c;
-    float t = 1e6;
-    int isOutside = 1;
     if (discriminant < 0.0) {
         return false;
     }
     float sqrtD = sqrt(discriminant);
     float t1 = (-b - sqrtD) * 0.5;
     float t2 = (-b + sqrtD) * 0.5;
-    t = (t1 > 0.0) ? t1 : t2;
-    isOutside = (t1 > 0.0) ? 1 : -1;
-    if (t < 1e-4) {
+    float t = (t1 < MINDIST) ? t2 : t1;
+    if (t < MINDIST) {
         return false;
     }
     if (t < hitdist) {
         hitdist = t;
+        isOutside = ((t1 < MINDIST) && (t2 > MINDIST)) ? -1 : 1;
         normal = normalize(fma(ray.dir, vec3(t), localorigin) * isOutside);
         materialID = float(object.materialID);
         lightID = float(object.lightID);
@@ -366,17 +377,18 @@ bool SphereIntersection(in Ray ray, in sphere object, inout float hitdist, inout
     return false;
 }
 
-bool PlaneIntersection(in Ray ray, in plane object, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID) {
+bool PlaneIntersection(in Ray ray, in plane object, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID) {
     // Ray-Intersection Of Plane
     // Built By Solving The Equation: z = 0
     vec3 localorigin = ray.origin - object.pos;
     float t = -localorigin.y / ray.dir.y;
-    if (t < 1e-4) {
+    if (t < MINDIST) {
         return false;
     }
     if (t < hitdist) {
         hitdist = t;
         normal = faceforward(vec3(0.0, 1.0, 0.0), ray.dir, vec3(0.0, 1.0, 0.0));
+        isOutside = 1;
         materialID = float(object.materialID);
         lightID = float(object.lightID);
         return true;
@@ -384,7 +396,7 @@ bool PlaneIntersection(in Ray ray, in plane object, inout float hitdist, inout v
     return false;
 }
 
-bool BoxIntersection(in Ray ray, in box object, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID) {
+bool BoxIntersection(in Ray ray, in box object, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID) {
     // Ray-Intersection Of Box
     mat3 matrix = RotationMatrix(object.rotation);
     vec3 localorigin = (ray.origin - object.pos) * matrix;
@@ -395,17 +407,18 @@ bool BoxIntersection(in Ray ray, in box object, inout float hitdist, inout vec3 
     SortMinMax(tMin, tMax);
     float t1 = max(max(tMin.x, tMin.y), tMin.z);
     float t2 = min(min(tMax.x, tMax.y), tMax.z);
-    float t = (t1 < 1e-4) ? t2 : t1;
+    float t = (t1 < MINDIST) ? t2 : t1;
     // Ray Didn't Intersect If (tMin.x > tMax.y) || (tMin.x > tMax.z) || (tMin.y > tMax.x) || (tMin.y > tMax.z) || (tMin.z > tMax.x) || (tMin.z > tMax.y)
     // Or If t1 And t2 Were Negative
-    if ((t1 > t2) || (t < 1e-4)) {
+    if ((t1 > t2) || (t < MINDIST)) {
         return false;
     }
     if (t < hitdist) {
         hitdist = t;
         // The Signed Component Of p Which Has Highest Magnitude Is The Normal
-        vec3 p = abs((localorigin + ray.dir * t) / object.size);
+        vec3 p = abs(fma(ray.dir, vec3(t), localorigin) / object.size);
         normal = matrix * (step(max(max(p.x, p.y), p.z), p) * -sign(ray.dir));
+        isOutside = ((t1 < MINDIST) && (t2 > MINDIST)) ? -1 : 1;
         materialID = float(object.materialID);
         lightID = float(object.lightID);
         return true;
@@ -432,7 +445,6 @@ bool SphereSliceIntersection(in Ray ray, in sphereSlice object, in float localSl
     float b = 2.0 * dot(localRay.dir, localRay.origin);
     float c = dot(localRay.origin, localRay.origin) - (object.radius * object.radius);
     float discriminant = b * b - 4.0 * c;
-    float t = 1e6;
     int isOut = 1;
     if (discriminant < 0.0) {
         return false;
@@ -441,18 +453,18 @@ bool SphereSliceIntersection(in Ray ray, in sphereSlice object, in float localSl
     float t1 = (-b - sqrtD) * 0.5;
     float t2 = (-b + sqrtD) * 0.5;
     if (object.is1stSlice) {
-        t1 = (fma(localRay.dir.x, t1, localRay.origin.x) > -sliceOffset) ? 1e6 : t1;
-        t2 = (fma(localRay.dir.x, t2, localRay.origin.x) > -sliceOffset) ? 1e6 : t2;
+        t1 = (fma(localRay.dir.x, t1, localRay.origin.x) > -sliceOffset) ? MAXDIST : t1;
+        t2 = (fma(localRay.dir.x, t2, localRay.origin.x) > -sliceOffset) ? MAXDIST : t2;
     } else {
-        t1 = (fma(localRay.dir.x, t1, localRay.origin.x) < sliceOffset) ? 1e6 : t1;
-        t2 = (fma(localRay.dir.x, t2, localRay.origin.x) < sliceOffset) ? 1e6 : t2;
+        t1 = (fma(localRay.dir.x, t1, localRay.origin.x) < sliceOffset) ? MAXDIST : t1;
+        t2 = (fma(localRay.dir.x, t2, localRay.origin.x) < sliceOffset) ? MAXDIST : t2;
     }
-    t = (t1 > 0.0) ? t1 : t;
+    float t = (t1 < MINDIST) ? MAXDIST : t1;
     if (t2 < t) {
         t = t2;
         isOut = -1;
     }
-    if (t < 1e-4) {
+    if (t < MINDIST) {
         return false;
     }
     if (t < hitdist) {
@@ -590,7 +602,7 @@ bvec4 SolveQuartic(in float a, in float b, in float c, in float d, in float e, i
     return isReal;
 }
 
-bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID) {
+bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID) {
     // Equation: x^2(x^2 + 2y^2 - 6y + 2z^2) + y^2(y^2 + 2y + 2z^2) + z^2(10z^2 - 12) + 1 = 0
     // Substitute Light Ray Equation Into This Equation To Get The Polynomial In Terms Of t, Substitution Has Been Done Manually, Then Solve For t Using The Quartic Equation Solver.
     if (!BoundingSphere(ray, vec3(0.0, 0.0, 0.0), 4.05)) {
@@ -612,10 +624,10 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout float 
     vec4 roots = vec4(0.0);
     bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
 
-    float t = 1e6;
+    float t = MAXDIST;
     for (int i = 0; i < 4; i++) {
         if (isReal[i]) {
-            if ((roots[i] < t) && (roots[i] > 0.0)) {
+            if ((roots[i] < t) && (roots[i] > MINDIST)) {
                 t = roots[i];
             }
         }
@@ -631,10 +643,8 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout float 
         normal.x = 4.0 * p3.x + 4.0 * p.x * p2.y - 12.0 * p.x * p.y + 4.0 * p.x * p2.z;
         normal.y = 40.0 * p3.z + 4.0 * p2.x * p.z + 4.0 * p2.y * p.z - 24.0 * p.z;
         normal.z = 4.0 * p3.y + 4.0 * p2.x * p.y - 6.0 * p2.x + 6.0 * p2.y + 4.0 * p.y * p2.z;
-        if ((o2.x * (o2.x + 2.0 * o2.y - 6.0 * o.y + 2.0 * o2.z) + o2.y * (o2.y + 2.0 * o.y + 2.0 * o2.z) + o2.z * (10.0 * o2.z - 12.0) + 1.0) < 0.0) {
-            normal *= -1.0;
-        }
-        normal = normalize(normal);
+        isOutside = ((o2.x * (o2.x + 2.0 * o2.y - 6.0 * o.y + 2.0 * o2.z) + o2.y * (o2.y + 2.0 * o.y + 2.0 * o2.z) + o2.z * (10.0 * o2.z - 12.0) + 1.0) < 0.0) ? -1 : 1;
+        normal = normalize(normal * isOutside);
         materialID = 1.0;
         lightID = -1.0;
         return true;
@@ -642,7 +652,7 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout float 
     return false;
 }
 
-bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID) {
+bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID) {
     // Equation: x^4 + y^4 + z^4 = 1
     // Substitute Light Ray Equation Into This Equation To Get The Polynomial In Terms Of t, Substitution Has Been Done Manually, Then Solve For t Using The Quartic Equation Solver.
     if (!BoundingSphere(ray, vec3(0.0, 0.0, 0.0), 1.80)) {
@@ -661,10 +671,10 @@ bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout floa
     vec4 roots = vec4(0.0);
     bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
 
-    float t = 1e6;
+    float t = MAXDIST;
     for (int i = 0; i < 4; i++) {
         if (isReal[i]) {
-            if ((roots[i] < t) && (roots[i] > 0.0)) {
+            if ((roots[i] < t) && (roots[i] > MINDIST)) {
                 t = roots[i];
             }
         }
@@ -676,10 +686,8 @@ bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout floa
         // Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
         normal = fma(d, vec3(t), o);
         normal = normal * normal * normal;
-        if (dot(o2, o2) < 1.0) {
-            normal *= -1.0;
-        }
-        normal = normalize(normal);
+        isOutside = (dot(o2, o2) < 1.0) ? -1 : 1;
+        normal = normalize(normal * isOutside);
         materialID = 0.0;
         lightID = -1.0;
         return true;
@@ -687,7 +695,7 @@ bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout floa
     return false;
 }
 
-bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID) {
+bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID) {
     // Equation: (x^2 + y^2 + z^2 + b^2 - d^2)^2 = 4((ax - cd)^2 + (by)^2)
     // Substitute Light Ray Equation Into This Equation To Get The Polynomial In Terms Of t, Substitution Has Been Done Manually, Then Solve For t Using The Quartic Equation Solver.
     mat3 matrix = RotationMatrix(object.rotation);
@@ -702,10 +710,10 @@ bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3
     vec4 roots = vec4(0.0);
     bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
 
-    float t = 1e6;
+    float t = MAXDIST;
     for (int i = 0; i < 4; i++) {
         if (isReal[i]) {
-            if ((roots[i] < t) && (roots[i] > 0.0)) {
+            if ((roots[i] < t) && (roots[i] > MINDIST)) {
                 t = roots[i];
             }
         }
@@ -724,10 +732,8 @@ bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3
         normal.z = 4.0 * y * (term1 - 2.0 * object.b * object.b);
         float term2 = dot(o, o) + object.b * object.b - object.d * object.d;
         float term3 = object.a * o.x - object.c * object.d;
-        if ((term2 * term2) < (4.0 * (term3 * term3 + object.b * object.b * o.y * o.y))) {
-            normal *= -1.0;
-        }
-        normal = matrix * normalize(normal);
+        isOutside = ((term2 * term2) < (4.0 * (term3 * term3 + object.b * object.b * o.y * o.y))) ? -1 : 1;
+        normal = matrix * normalize(normal) * isOutside;
         materialID = float(object.materialID);
         lightID = float(object.lightID);
         return true;
@@ -798,6 +804,8 @@ bool SearchSDF(in vec3 p, in vec3 invdir, inout vec2 tMinMax, inout uint set1, i
         boundingBox.pos = sdf.pos;
         boundingBox.size = sdf.size;
         vec2 boxMinMax = RayIntersectAABB(p, invdir, boundingBox);
+        // Check If Following Works: Remove t = t + 1e-3 In RayMarching Code And Do This. (Self-Intersection Trick)
+        // if ((boxMinMax.x > boxMinMax.y) || (boxMinMax.y < MINDIST)) {
         if ((boxMinMax.x > boxMinMax.y) || (boxMinMax.y < 0.0)) {
             continue;
         }
@@ -831,7 +839,7 @@ bool SearchSDF(in vec3 p, in vec3 invdir, inout vec2 tMinMax, inout uint set1, i
     return isFoundSDF;
 }
 
-bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout float materialID, inout float lightID, inout int i) {
+bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID, inout int i) {
     float t = 1e-3;
     float insT = 0.0;
     float omegaMax = 1.70;
@@ -904,9 +912,12 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout flo
     }
 
     if (t < hitdist) {
+        // Refraction Works With + And Diffuse Reflection With -, Yet To Be Fixed.
+        //hitdist = t + 1e-3;
         hitdist = t - 1e-3;
         p = fma(ray.dir, vec3(t), ray.origin);
-        normal = CalculateNumericalSDFNormals(p, set1, set2, set3, set4);
+        isOutside = (SDF(ray.origin, set1, set2, set3, set4) < 0.0) ? -1 : 1;
+        normal = CalculateNumericalSDFNormals(p, set1, set2, set3, set4) * isOutside;
         materialID = SDFMATERIAL(p, set1, set2, set3, set4);
         lightID = -1.0;
         return true;
@@ -914,17 +925,18 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout flo
     return false;
 }
 
-float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout float lightID, inout int objectID, inout int iterations) {
+bool Intersection(in Ray ray, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID, inout int objectID, inout int iterations) {
     // Finds The Ray-Intersection Of Every Object In The Scene
-    float hitdist = MAXDIST;
+    bool isHit = false;
     int offset = 0;
 
     // Iterate Over All The Spheres In The Scene
     for (int i = 0; i < numObjects[0]; i++) {
         sphere object;
         UnpackSphere(object, i);
-        if (SphereIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+        if (SphereIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = 6 * i + offset;
+            isHit = isHit || true;
         }
     }
     offset += 6 * int(numObjects[0]);
@@ -933,8 +945,9 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
     for (int i = 0; i < numObjects[1]; i++) {
         plane object;
         UnpackPlane(object, i, offset);
-        if (PlaneIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+        if (PlaneIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = 5 * i + offset;
+            isHit = isHit || true;
         }
     }
     offset += 5 * int(numObjects[1]);
@@ -946,8 +959,9 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
         if (!BoundingSphere(ray, object.pos, 0.25 * dot(object.size, object.size))) {
             continue;
         }
-        if (BoxIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+        if (BoxIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = 11 * i + offset;
+            isHit = isHit || true;
         }
     }
     offset += 11 * int(numObjects[2]);
@@ -956,7 +970,6 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
     for (int i = 0; i < numObjects[3]; i++) {
         lens object;
         UnpackLens(object, i, offset);
-        int isOutside = 1;
         float boundingRadius = 0.0;
         if (object.isConverging) {
             boundingRadius = (object.radius * object.radius) + (0.25 * object.thickness * object.thickness);
@@ -969,6 +982,7 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
         }
         if (LensIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = 12 * i + offset;
+            isHit = isHit || true;
         }
     }
     offset += 12 * int(numObjects[3]);
@@ -980,24 +994,30 @@ float Intersection(in Ray ray, inout vec3 normal, inout float materialID, inout 
         if (!BoundingSphere(ray, object.pos, object.brad)) {
             continue;
         }
-        if (DupinCyclide(ray, object, hitdist, normal, materialID, lightID)) {
+        if (DupinCyclide(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = 16 * i + offset;
+            isHit = isHit || true;
         }
     }
     offset += 16 * int(numObjects[4]);
 
-    if (SphereTracing(ray, hitdist, normal, materialID, lightID, iterations)) {
+    if (SphereTracing(ray, hitdist, normal, isOutside, materialID, lightID, iterations)) {
         objectID = offset;
+        isHit = isHit || true;
     }
 
-    //ray.origin -= vec3(-3.0, 1.06, -6.0);
-    //SmoothCuboid(ray, hitdist, normal, materialID, lightID);
-    //ray.origin += vec3(-3.0, 1.06, -6.0);
+    ray.origin -= vec3(-3.0, 1.06, -6.0);
+    if (SmoothCuboid(ray, hitdist, normal, isOutside, materialID, lightID)) {
+        isHit = isHit || true;
+    }
+    ray.origin += vec3(-3.0, 1.06, -6.0);
 
-    //ray.origin -= vec3(1.0, 1.06, -7.0);
-    //Thritorius(ray, hitdist, normal, materialID, lightID);
+    ray.origin -= vec3(1.0, 1.06, -7.0);
+    if (Thritorius(ray, hitdist, normal, isOutside, materialID, lightID)) {
+        isHit = isHit || true;
+    }
 
-    return hitdist;
+    return isHit;
 }
 
 float SampleHeroWavelength(in float l_min, in float l_max, inout uint seed) {
@@ -1168,24 +1188,105 @@ vec4 EvaluateBRDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in m
 }
 */
 
-vec4 EvaluateBRDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat) {
-    // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
-    // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
-    // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
-    // The Out-Radiance / In-Radiance Should be Reflectance
-    vec4 reflectance = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
-    return reflectance * INVPI;
+vec3 Reflect(in vec3 wi, in vec3 normal) {
+    // Direction Of Normal Doesn't Matter, Whether It's Towards Or Away From Incident Direction
+    return wi - 2.0 * dot(wi, normal) * normal;
 }
 
-vec3 SampleBRDF(in vec3 inDir, in vec3 normal, inout uint seed) {
+vec3 Refract(in vec3 wi, in vec3 normal, in float eta) {
+    // Here eta = Transmitted / Incidence Medium Refractive Index
+    // Direction Of Normal Doesn't Matter, Whether It's Towards Or Away From Incident Direction
+    eta = 1.0 / eta;
+    vec3 wt = wi;
+    float cosi = dot(wi, normal);
+    float sint2 = (1.0 - cosi * cosi) * eta * eta;
+    if (sint2 <= 1.0) {
+        float cost = sqrt(1.0 - sint2);
+        cost = (cosi < 0.0) ? -cost : cost;
+        wt = wi * eta + normal * (-cosi * eta + cost);
+    } else {
+        // Do Total Internal Reflection When Angle Is Greater Than The Critical Angle
+        wt = Reflect(wi, normal);
+    }
+    return wt;
+}
+
+float FresnelDielectricReflectance(in float cosi, in float eta) {
+    // Here eta = Transmitted / Incidence Medium Refractive Index
+    // Here When Angle Is More Than Critical Angle, Set Reflectance = 1, Which Means Total Internal Reflection
+    eta = 1.0 / eta;
+    float sint2 = (1.0 - cosi * cosi) * eta * eta;
+    float R = 1.0;
+    if (sint2 <= 1.0) {
+        float cost = sqrt(1.0 - sint2);
+        cost = (cosi < 0.0) ? -cost : cost;
+        float rParallel = (eta * cosi - cost) / (eta * cosi + cost);
+        float rPerpendicular = (cosi - eta * cost) / (cosi + eta * cost);
+        R = 0.5 * (rParallel * rParallel + rPerpendicular * rPerpendicular);
+    }
+    return R;
+}
+
+vec4 EvaluateBRDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
+    // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
+    // Compute Radiance Along Outgoing Direction w.r.t Incoming Irradiance
+    // Rendering Equation Intergral:
+    // Out-Radiance = Integral Of [BRDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
+    vec4 eval = vec4(0.0);
+    vec4 reflectance = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
+    if (bxdfFlags == BXDF_DIFFUSE) {
+        // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
+        // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
+        // The Out-Radiance / In-Radiance Should be Reflectance
+        eval = reflectance * INVPI;
+    }
+    if (bxdfFlags == BXDF_SPECULAR) {
+        // The Out-Radiance At w_r Is In-Radiance Everywhere Else, It Is Zero.
+        // The BRDF Is R * delta(w_o - w_r) / |cos(theta_i)|, w_r Is The Reflected Direction Of w_i
+        // There is 1.0 / |cos(theta_o)| Because In The Rendering Equation Intergral, There Is |cos(theta_o)| To Multiply
+        // It's Present In The Integral By Lambert's Law.
+        // The Delta Function Cancels With The BRDF PDF, So We Don't Need To Include It
+        eval = reflectance / abs(dot(outDir, normal));
+    }
+    if (bxdfFlags == BXDF_TRANSMIT) {
+        eval = reflectance / abs(dot(outDir, normal) * refractiveIndex * refractiveIndex);
+    }
+    return eval;
+}
+
+vec3 SampleBRDF(in vec3 inDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed) {
     // Sample Directions Of BRDF
-    vec3 outDir = SampleCosineDirectionHemisphere(normal, seed);
+    vec3 outDir = inDir;
+    if (bxdfFlags == BXDF_DIFFUSE) {
+        outDir = SampleCosineDirectionHemisphere(normal, seed);
+    }
+    if (bxdfFlags == BXDF_SPECULAR) {
+        // Since BRDF Is Non-Zero Only When Outgoing Direction Is Reflect(),
+        // We Sample It Only In That Direction
+        outDir = Reflect(inDir, normal);
+    }
+    if (bxdfFlags == BXDF_TRANSMIT) {
+        outDir = Refract(inDir, normal, refractiveIndex);
+    }
     return outDir;
 }
 
-float BRDFPDF(in vec3 outDir, in vec3 normal) {
+float BRDFPDF(in vec3 outDir, in vec3 normal, in uint bxdfFlags) {
     // PDF For Sampling Directions Of BRDF
-    return CosineDirectionPDF(dot(outDir, normal));
+    float pdf = 1.0;
+    if (bxdfFlags == BXDF_DIFFUSE) {
+        pdf = CosineDirectionPDF(dot(outDir, normal));
+    }
+    if (bxdfFlags == BXDF_SPECULAR) {
+        // We Are Only Sampling Direction Along The Reflected Direction
+        // So PDF Will Be delta(w - w_o) Because Intergral Of PDF Across The Hemisphere Has To Be 1
+        // Which Gets Canceled With The BRDF
+        pdf = 1.0;
+    }
+    if (bxdfFlags == BXDF_TRANSMIT) {
+        pdf = 1.0;
+    }
+    return pdf;
 }
 
 void OrthonormalBasis(inout vec3 b1, inout vec3 b2, in vec3 n) {
@@ -1220,6 +1321,7 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     // Checks Whether The Light Source Is Occluded By The Objects In The Scene Or Not
     float hitdist = MAXDIST;
     vec3 normal = vec3(0.0);
+    int isOutside = 1;
     float materialID = 0.0;
     float lightID = -1.0;
     int objectID = -1;
@@ -1231,7 +1333,7 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     for (int i = 0; i < numObjects[0]; i++) {
         sphere object;
         UnpackSphere(object, i);
-        if (SphereIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+        if (SphereIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = i;
         }
     }
@@ -1242,7 +1344,7 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     for (int i = 0; i < numObjects[1]; i++) {
         plane object;
         UnpackPlane(object, i, offset);
-        if (PlaneIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+        if (PlaneIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = i + objectOffset;
         }
     }
@@ -1256,7 +1358,7 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
         if (!BoundingSphere(ray, object.pos, 0.25 * dot(object.size, object.size))) {
             continue;
         }
-        if (BoxIntersection(ray, object, hitdist, normal, materialID, lightID)) {
+        if (BoxIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = i + objectOffset;
         }
     }
@@ -1267,7 +1369,6 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     for (int i = 0; i < numObjects[3]; i++) {
         lens object;
         UnpackLens(object, i, offset);
-        int isOutside = 1;
         float boundingRadius = 0.0;
         if (object.isConverging) {
             boundingRadius = (object.radius * object.radius) + (0.25 * object.thickness * object.thickness);
@@ -1292,27 +1393,27 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
         if (!BoundingSphere(ray, object.pos, object.brad)) {
             continue;
         }
-        if (DupinCyclide(ray, object, hitdist, normal, materialID, lightID)) {
+        if (DupinCyclide(ray, object, hitdist, normal, isOutside, materialID, lightID)) {
             objectID = i + objectOffset;
         }
     }
     offset += 16 * int(numObjects[4]);
     objectOffset += int(numObjects[4]);
 
-    if (SphereTracing(ray, hitdist, normal, materialID, lightID, iterations)) {
+    if (SphereTracing(ray, hitdist, normal, isOutside, materialID, lightID, iterations)) {
         objectID = -1;
     }
 
-    //ray.origin -= vec3(-3.0, 1.06, -6.0);
-    //if (SmoothCuboid(ray, hitdist, normal, materialID, lightID)) {
-    //objectID = -1;
-    //}
-    //ray.origin += vec3(-3.0, 1.06, -6.0);
+    ray.origin -= vec3(-3.0, 1.06, -6.0);
+    if (SmoothCuboid(ray, hitdist, normal, isOutside, materialID, lightID)) {
+        objectID = -1;
+    }
+    ray.origin += vec3(-3.0, 1.06, -6.0);
 
-    //ray.origin -= vec3(1.0, 1.06, -7.0);
-    //if (Thritorius(ray, hitdist, normal, materialID, lightID)) {
-    //objectID = -1;
-    //}
+    ray.origin -= vec3(1.0, 1.06, -7.0);
+    if (Thritorius(ray, hitdist, normal, isOutside, materialID, lightID)) {
+        objectID = -1;
+    }
 
     if (objectID == lightObjectID) {
         return true;
@@ -1341,7 +1442,7 @@ int SampleRandomLightSource(inout uint seed, inout float boundingRadius, inout v
     if (randomLightID < int(numObjects[1])) {
         plane object;
         UnpackPlane(object, randomLightID, offset);
-        boundingRadius = 1e5f;
+        boundingRadius = MAXDIST;
         pos = object.pos;
         lightID = float(object.lightID);
         return int(lightIDs[randomLight]);
@@ -1394,7 +1495,7 @@ float MISPowerHeuristicsBeta2(in float pdf1, in float pdf2) {
     return pdf1 * pdf1 / (pdf1 * pdf1 + pdf2 * pdf2);
 }
 
-vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outRay, in vec3 normal, in material mat, inout uint seed, in float BRDFpdf, inout float MISBRDFWeight) {
+vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outRay, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed, in float BRDFpdf, inout float MISBRDFWeight) {
     // Light Source Sampling Method
     // Samples The Rays Towards The Light Source
     float boundingRadius = 0.0;
@@ -1415,6 +1516,8 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
         // Light Source Sampling PDF And MIS
         lightpdf = SampleRandomLightSourcePDF();
         lightpdf *= CosineUnitConePDF(dot(outRay.dir, lightDir), costhetaMax);
+        lightpdf = (bxdfFlags == BXDF_SPECULAR) ? 0.0 : lightpdf;
+        lightpdf = (bxdfFlags == BXDF_TRANSMIT) ? 0.0 : lightpdf;
         MISBRDFWeight = MISPowerHeuristicsBeta2(BRDFpdf, lightpdf);
         // We Can Avoid Visibility Test If costheta < 0 And Needed For Evaluating BRDF
         float costheta = dot(outRay.dir, normal);
@@ -1428,7 +1531,7 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
                     light lt;
                     GetLightMix(lt, lightIDOut);
                     // For Every Bounce Of The Ray, We Need To Evaluate BRDF
-                    rayradiance *= EvaluateBRDF(l, inRay.dir, outRay.dir, normal, mat) * costheta / lightpdf;
+                    rayradiance *= EvaluateBRDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * costheta / lightpdf;
                     return Emit(l, lt) * rayradiance * (1.0 - MISBRDFWeight);
                 }
             } else {
@@ -1444,18 +1547,36 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
 vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBRDFWeight, inout bool isTerminate) {
     // Traces A Ray Along The Given Origin And Direction Then Calculates Light Interactions
     vec4 radiance = vec4(0.0);
+    float hitdist = MAXDIST;
     vec3 normal = vec3(0.0);
+    int isOutside = 1;
     float materialID = 0.0;
     float lightID = -1.0;
     int objectID = 0;
     int iterations = 0;
-    float hitdist = Intersection(inRay, normal, materialID, lightID, objectID, iterations);
+    // We Get A Problem Of Intersecting The Object Again At The Same Place With The Hit-Distance
+    // When We Do Either Reflection Or Refraction From The Object
+    // Solution: Whenever You're Too Close To Any Object, Discard The Intersection,
+    // If Possible Consider The Other Intersection Of The Same Object If It's Not Close.
+    bool isHit = Intersection(inRay, hitdist, normal, isOutside, materialID, lightID, objectID, iterations);
     material mat;
     light lt;
     GetMaterialMix(mat, materialID);
     GetLightMix(lt, lightID);
+    float refractiveIndex = (isOutside == 1) ? mat.refractiveIndex : (1.0 / mat.refractiveIndex);
+    uint bxdfFlags = BXDF_DIFFUSE;
+    if (mat.roughness < 0.5) {
+        bxdfFlags = BXDF_SPECULAR;
+    }
+    if (mat.transmittance > 0.5) {
+        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(dot(inRay.dir, normal), refractiveIndex)) {
+            bxdfFlags = BXDF_SPECULAR;
+        } else {
+            bxdfFlags = BXDF_TRANSMIT;
+        }
+    }
     Ray outRay = inRay;
-    if (hitdist < MAXDIST) {
+    if (isHit) {
         // If The Ray Hits The Light Source
         if (lt.emission.y > 0.0) {
             radiance = Emit(l, lt) * rayradiance * MISBRDFWeight;
@@ -1465,24 +1586,27 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
         }
         // Calculate The Next Ray's Origin And Direction
         outRay.origin = fma(inRay.dir, vec3(hitdist), inRay.origin);
-        outRay.dir = SampleBRDF(inRay.dir, normal, seed);
-        float BRDFpdf = BRDFPDF(outRay.dir, normal);
+        outRay.dir = SampleBRDF(inRay.dir, normal, mat, refractiveIndex, bxdfFlags, seed);
+        refractiveIndex = (dot(inRay.dir, outRay.dir) < 0.0) ? 1.0 : refractiveIndex;
+        float BRDFpdf = BRDFPDF(outRay.dir, normal, bxdfFlags);
         // Sample The Light Source Every Bounce
         // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BRDF Sampling
-        radiance = SampleLightSource(l, rayradiance, inRay, outRay, normal, mat, seed, BRDFpdf, MISBRDFWeight);
+        radiance = SampleLightSource(l, rayradiance, inRay, outRay, normal, mat, refractiveIndex, bxdfFlags, seed, BRDFpdf, MISBRDFWeight);
         // Evaluate The BRDF
         float costheta = dot(outRay.dir, normal);
-        rayradiance *= EvaluateBRDF(l, inRay.dir, outRay.dir, normal, mat) * costheta / BRDFpdf;
+        rayradiance *= EvaluateBRDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * abs(costheta) / BRDFpdf;
         // Russian Roulette
         // Probability Of The Ray Can Be Anything From 0 To 1
-        float rayProbability = clamp(max(rayradiance.x, max(rayradiance.y, max(rayradiance.z, rayradiance.w))), 0.0, 0.99);
+        // TODO: Multiply Ray Probability With Refractive Index Squared Because Radiance Gets Divided By Refractive Index Squared When It Enters A Medium.
+        // And Decrease In Radiance Due To That Should Not Be Misunderstood For Early Ray Termination
+        /*float rayProbability = clamp(max(rayradiance.x, max(rayradiance.y, max(rayradiance.z, rayradiance.w))), 0.0, 0.99);
         if (RandomFloatPCG32(seed) > rayProbability) {
             // Randomly Terminate Ray Based On Probability
             isTerminate = true;
             return radiance;
         }
         // Add Energy Which Was Lost By Terminating Rays
-        rayradiance *= 1.0 / rayProbability;
+        rayradiance *= 1.0 / rayProbability;*/
         inRay = outRay;
     }
     else {
@@ -1493,7 +1617,7 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
 
 vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
     // Traces A Path Starting From The Given Origin And Direction
-    // And Calculates Light Radiance
+    // Calculates The Incoming Radiance In The Given Ray
     vec4 radiance = vec4(0.0);
     vec4 rayradiance = vec4(1.0);
     float MISBRDFWeight = 1.0;
@@ -1689,16 +1813,17 @@ vec4 Scene(in ivec2 xy) {
         }
     }
 
+    float hitdist = MAXDIST;
     vec3 normal = vec3(0.0);
+    int isOutside = 1;
     float materialID = 0.0;
     float lightID = -1.0;
     int objectID = 0;
     int iterations = 0;
-    float hitdist = MAXDIST;
     vec3 hitpos = vec3(0.0);
 
     if ((isTemporalReproj) || (mode != 0)) {
-        hitdist = Intersection(ray, normal, materialID, lightID, objectID, iterations);
+        bool isHit = Intersection(ray, hitdist, normal, isOutside, materialID, lightID, objectID, iterations);
         hitpos = ray.origin + ray.dir * hitdist;
         color.w = hitdist;
     }
@@ -1711,13 +1836,15 @@ vec4 Scene(in ivec2 xy) {
         prevRay.origin = prevPointOnMidAperture;
         prevRay.dir = normalize(hitpos - prevRay.origin);
 
+        float prevHitdist = MAXDIST;
         vec3 prevNormal = vec3(0.0);
+        int prevIsOutside = 1;
         float prevMaterialID = 0.0;
         float prevLightID = -1.0;
         int prevObjectID = 0;
         int prevIterations = 0;
 
-        float prevHitdist = Intersection(prevRay, prevNormal, prevMaterialID, prevLightID, prevObjectID, prevIterations);
+        bool isPrevHit = Intersection(prevRay, prevHitdist, prevNormal, prevIsOutside, prevMaterialID, prevLightID, prevObjectID, prevIterations);
         float prevHitdistEstimate = length(hitpos - prevRay.origin);
         vec3 localHitPos = prevMatrix * (hitpos - prevRay.origin);
 
@@ -1744,10 +1871,10 @@ vec4 Scene(in ivec2 xy) {
         float l_h = SampleHeroWavelength(360.0, 800.0, seed);
         vec4 l = SampleWavelengths(l_h);
         // Reciprocal Of Number Of Wavelengths Per Ray
-        float invNuml = 0.25;
+        float invNuml = 1.0;
         // Trace Path In The Scene
-        vec4 radiance = TracePath(l, ray, seed);
-        color.xyz += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
+        vec4 radiance = TracePath(vec4(l_h), ray, seed);
+        color.xyz += (radiance.x * WaveToXYZ(l_h)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
         if (bloom) {
             color.xyz *= factor / 1.16;
         }
