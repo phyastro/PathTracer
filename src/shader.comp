@@ -1556,7 +1556,7 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
     return vec4(0.0);
 }
 
-vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBRDFWeight, inout bool isTerminate, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
+vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float eta2Scale, inout float MISBRDFWeight, inout bool isTerminate, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
     // Traces A Ray Along The Given Origin And Direction Then Calculates Light Interactions
     vec4 radiance = vec4(0.0);
     float hitdist = MAXDIST;
@@ -1610,6 +1610,7 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
         }
     }
     if (bxdfFlags == BXDF_TRANSMIT) {
+        eta2Scale *= refractiveIndex * refractiveIndex;
         bool isObjectIDFound = false;
         int stackID = -1;
         for (int i = 0; i < OBJECT_STACK_SIZE; i++) {
@@ -1650,7 +1651,6 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
         // Calculate The Next Ray's Origin And Direction
         outRay.origin = fma(inRay.dir, vec3(hitdist), inRay.origin);
         outRay.dir = SampleBRDF(inRay.dir, normal, mat, refractiveIndex, bxdfFlags, seed);
-        refractiveIndex = (dot(inRay.dir, outRay.dir) < 0.0) ? 1.0 : refractiveIndex;
         float BRDFpdf = BRDFPDF(outRay.dir, normal, bxdfFlags);
         // Sample The Light Source Every Bounce
         // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BRDF Sampling
@@ -1660,16 +1660,16 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
         rayradiance *= EvaluateBRDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * abs(costheta) / BRDFpdf;
         // Russian Roulette
         // Probability Of The Ray Can Be Anything From 0 To 1
-        // TODO: Multiply Ray Probability With Refractive Index Squared Because Radiance Gets Divided By Refractive Index Squared When It Enters A Medium.
-        // And Decrease In Radiance Due To That Should Not Be Misunderstood For Early Ray Termination
-        /*float rayProbability = clamp(max(rayradiance.x, max(rayradiance.y, max(rayradiance.z, rayradiance.w))), 0.0, 0.99);
+        // Account For Decrease In Ray Probability Due To Decrease In Ray Radiance Inside Medium
+        // By Multiplying Aggregate eta Factor(Net Refractive Index Change From Camera), We Neutralize The Decrease In Ray Probability
+        float rayProbability = clamp(max(rayradiance.x, max(rayradiance.y, max(rayradiance.z, rayradiance.w))) * eta2Scale, 0.0, 0.99);
         if (RandomFloatPCG32(seed) > rayProbability) {
             // Randomly Terminate Ray Based On Probability
             isTerminate = true;
             return radiance;
         }
         // Add Energy Which Was Lost By Terminating Rays
-        rayradiance *= 1.0 / rayProbability;*/
+        rayradiance *= 1.0 / rayProbability;
         inRay = outRay;
     }
     else {
@@ -1683,6 +1683,7 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
     // Calculates The Incoming Radiance In The Given Ray
     vec4 radiance = vec4(0.0);
     vec4 rayradiance = vec4(1.0);
+    float eta2Scale = 1.0;
     float MISBRDFWeight = 1.0;
     bool isTerminate = false;
     int objectStackSize = 0;
@@ -1691,7 +1692,7 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
         objectStack[i] = stack(-1, -1);
     }
     for (int i = 0; i < pathLength; i++) {
-        radiance += TraceRay(l, rayradiance, ray, seed, MISBRDFWeight, isTerminate, objectStack, objectStackSize);
+        radiance += TraceRay(l, rayradiance, ray, seed, eta2Scale, MISBRDFWeight, isTerminate, objectStack, objectStackSize);
         if (isTerminate) {
             break;
         }
