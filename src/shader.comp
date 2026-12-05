@@ -292,6 +292,60 @@ void GetLightMix(inout light lt, in float lightID) {
     UnpackLight(lt, int(lightID));
 }
 
+float GetRefractiveIndex(in int isOutside, in float matRefractiveIndex, in stack objectStack[OBJECT_STACK_SIZE], in int objectStackSize) {
+    // Intersection Of Two Different Refractive Index Refracting Objects Is Not Allowed
+    // But Now We Can Put One Refracting Object Inside Another
+    // But Note That Camera Inside A Refracting Object Won't Work Out Since We Assume Refractive Index Initially Is 1.0
+    float refractiveIndex = 1.0;
+    if (isOutside == 1) {
+        float prevRefractiveIndex = 1.0;
+        if (objectStackSize > 0) {
+            prevRefractiveIndex = materials[6 * objectStack[objectStackSize - 1].materialID + 4];
+        }
+        refractiveIndex = matRefractiveIndex / prevRefractiveIndex;
+    } else {
+        float nextRefractiveIndex = 1.0;
+        if (objectStackSize > 1) {
+            nextRefractiveIndex = materials[6 * objectStack[objectStackSize - 2].materialID + 4];
+        }
+        refractiveIndex = nextRefractiveIndex / matRefractiveIndex;
+    }
+    return refractiveIndex;
+}
+
+void UpdateObjectStack(in int isOutside, in int objectID, in float materialID, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
+    bool isObjectIDFound = false;
+    int stackID = -1;
+    // Add Object Into Stack As Soon As The Ray Hits New Transmitting Surface
+    for (int i = 0; i < OBJECT_STACK_SIZE; i++) {
+        if (objectStack[i].objectID == -1) {
+            if (isOutside == 1) {
+                objectStack[i].objectID = objectID;
+                objectStack[i].materialID = int(materialID);
+                objectStackSize++;
+            }
+            break;
+        }
+        // Search For The Object In The Stack
+        if (objectStack[i].objectID == objectID) {
+            isObjectIDFound = true;
+            stackID = i;
+            break;
+        }
+    }
+    // Remove Object From The Stack When The Ray Leaves The Transmitting Surface
+    if (isObjectIDFound && (isOutside == -1)) {
+        for (int i = (stackID + 1); i < OBJECT_STACK_SIZE; i++) {
+            objectStack[i - 1] = objectStack[i];
+            if (objectStack[i].objectID == -1) {
+                break;
+            }
+        }
+        objectStack[OBJECT_STACK_SIZE - 1] = stack(-1, -1);
+        objectStackSize--;
+    }
+}
+
 // https://www.pcg-random.org/
 void PCG32(inout uint seed) {
     uint state = seed * 747796405u + 2891336453u;
@@ -729,13 +783,11 @@ bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3
         hitdist = t;
         // Find The Normals By Calculating The Unit Gradient Of The Equation, Gradient Has Been Written Manually Through The Equations
         // Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
-        float x = o.x + d.x * t;
-        float y = o.y + d.y * t;
-        float z = o.z + d.z * t;
-        float term1 = x * x + y * y + z * z + object.b * object.b - object.d * object.d;
-        normal.x = 4.0 * (x * term1 - 2.0 * object.a * (object.a * x - object.c * object.d));
-        normal.y = 4.0 * z * term1;
-        normal.z = 4.0 * y * (term1 - 2.0 * object.b * object.b);
+        vec3 p = fma(d, vec3(t), o);
+        float term1 = dot(p, p) + object.b * object.b - object.d * object.d;
+        normal.x = 4.0 * (p.x * term1 - 2.0 * object.a * (object.a * p.x - object.c * object.d));
+        normal.y = 4.0 * p.z * term1;
+        normal.z = 4.0 * p.y * (term1 - 2.0 * object.b * object.b);
         float term2 = dot(o, o) + object.b * object.b - object.d * object.d;
         float term3 = object.a * o.x - object.c * object.d;
         isOutside = ((term2 * term2) < (4.0 * (term3 * term3 + object.b * object.b * o.y * o.y))) ? -1 : 1;
@@ -1239,11 +1291,32 @@ float FresnelDielectricReflectance(in float cosi, in float eta) {
     return R;
 }
 
-vec4 EvaluateBRDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
+uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inout uint seed) {
+    uint bxdfFlags = BXDF_DIFFUSE;
+    if (mat.roughness < 0.5) {
+        bxdfFlags = BXDF_SPECULAR;
+    }
+    if (mat.transmittance > 0.5) {
+        // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
+        /*if (isTotalInternalReflection(dot(inRay.dir, normal), refractiveIndex)) {
+            bxdfFlags = BXDF_SPECULAR;
+        } else {
+            bxdfFlags = BXDF_TRANSMIT;
+        }*/
+        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
+            bxdfFlags = BXDF_SPECULAR;
+        } else {
+            bxdfFlags = BXDF_TRANSMIT;
+        }
+    }
+    return bxdfFlags;
+}
+
+vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
     // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
     // Compute Radiance Along Outgoing Direction w.r.t Incoming Irradiance
     // Rendering Equation Intergral:
-    // Out-Radiance = Integral Of [BRDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
+    // Out-Radiance = Integral Of [BXDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
     vec4 eval = vec4(0.0);
     vec4 reflectance = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
     if (bxdfFlags == BXDF_DIFFUSE) {
@@ -1254,20 +1327,24 @@ vec4 EvaluateBRDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in m
     }
     if (bxdfFlags == BXDF_SPECULAR) {
         // The Out-Radiance At w_r Is In-Radiance Everywhere Else, It Is Zero.
-        // The BRDF Is R * delta(w_o - w_r) / |cos(theta_i)|, w_r Is The Reflected Direction Of w_i
+        // The BRDF Is R * delta(w_o - w_r) / |cos(theta_o)|, w_r Is The Reflected Direction Of w_i
         // There is 1.0 / |cos(theta_o)| Because In The Rendering Equation Intergral, There Is |cos(theta_o)| To Multiply
         // It's Present In The Integral By Lambert's Law.
         // The Delta Function Cancels With The BRDF PDF, So We Don't Need To Include It
         eval = reflectance / abs(dot(outDir, normal));
     }
     if (bxdfFlags == BXDF_TRANSMIT) {
-        eval = reflectance / abs(dot(outDir, normal) * refractiveIndex * refractiveIndex);
+        // The BTDF is (n_t / n_i)^2 * delta(w_o - w_t) / |cos(theta_o)|, w_t Is The Transmitted Direction Of w_i
+        // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
+        // Because The Total Solid Angle The Light Covers Gets Compressed To A Smaller Region That Is Within The Critial Angle
+        // The Delta Function Cancels With The BTDF PDF, So We Don't Need To Include It
+        eval = (refractiveIndex * refractiveIndex) * reflectance / abs(dot(outDir, normal));
     }
     return eval;
 }
 
-vec3 SampleBRDF(in vec3 inDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed) {
-    // Sample Directions Of BRDF
+vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed) {
+    // Sample Directions Of BXDF
     vec3 outDir = inDir;
     if (bxdfFlags == BXDF_DIFFUSE) {
         outDir = SampleCosineDirectionHemisphere(normal, seed);
@@ -1278,24 +1355,29 @@ vec3 SampleBRDF(in vec3 inDir, in vec3 normal, in material mat, in float refract
         outDir = Reflect(inDir, normal);
     }
     if (bxdfFlags == BXDF_TRANSMIT) {
+        // Since BXDF Is Non-Zero Only When Outgoing Direction Is Refract(),
+        // We Sample It Only In That Direction
         outDir = Refract(inDir, normal, refractiveIndex);
     }
     return outDir;
 }
 
-float BRDFPDF(in vec3 outDir, in vec3 normal, in uint bxdfFlags) {
-    // PDF For Sampling Directions Of BRDF
+float BXDFPDF(in vec3 outDir, in vec3 normal, in uint bxdfFlags) {
+    // PDF For Sampling Directions Of BXDF
     float pdf = 1.0;
     if (bxdfFlags == BXDF_DIFFUSE) {
         pdf = CosineDirectionPDF(dot(outDir, normal));
     }
     if (bxdfFlags == BXDF_SPECULAR) {
         // We Are Only Sampling Direction Along The Reflected Direction
-        // So PDF Will Be delta(w - w_o) Because Intergral Of PDF Across The Hemisphere Has To Be 1
+        // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
         // Which Gets Canceled With The BRDF
         pdf = 1.0;
     }
     if (bxdfFlags == BXDF_TRANSMIT) {
+        // We Are Only Sampling Direction Along The Refractede Direction
+        // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
+        // Which Gets Canceled With The BTDF
         pdf = 1.0;
     }
     return pdf;
@@ -1507,7 +1589,7 @@ float MISPowerHeuristicsBeta2(in float pdf1, in float pdf2) {
     return pdf1 * pdf1 / (pdf1 * pdf1 + pdf2 * pdf2);
 }
 
-vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outRay, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed, in float BRDFpdf, inout float MISBRDFWeight) {
+vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outRay, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed, in float BXDFpdf, inout float MISBXDFWeight) {
     // Light Source Sampling Method
     // Samples The Rays Towards The Light Source
     float boundingRadius = 0.0;
@@ -1530,11 +1612,11 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
         lightpdf *= CosineUnitConePDF(dot(outRay.dir, lightDir), costhetaMax);
         lightpdf = (bxdfFlags == BXDF_SPECULAR) ? 0.0 : lightpdf;
         lightpdf = (bxdfFlags == BXDF_TRANSMIT) ? 0.0 : lightpdf;
-        MISBRDFWeight = MISPowerHeuristicsBeta2(BRDFpdf, lightpdf);
-        // We Can Avoid Visibility Test If costheta < 0 And Needed For Evaluating BRDF
+        MISBXDFWeight = MISPowerHeuristicsBeta2(BXDFpdf, lightpdf);
+        // We Can Avoid Visibility Test If costheta < 0 And Needed For Evaluating BXDF
         float costheta = dot(outRay.dir, normal);
         // Russian Roulette
-        float deathProbability = 1.25 * max(MISBRDFWeight - 0.2, 0.0);
+        float deathProbability = 1.25 * max(MISBXDFWeight - 0.2, 0.0);
         if (costheta >= 0.0) {
             if (RandomFloatPCG32(seed) > deathProbability) {
                 // Check The Whether The Ray Hits The Light Source
@@ -1542,21 +1624,21 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
                 if (isVisible) {
                     light lt;
                     GetLightMix(lt, lightIDOut);
-                    // For Every Bounce Of The Ray, We Need To Evaluate BRDF
-                    rayradiance *= EvaluateBRDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * costheta / lightpdf;
-                    return Emit(l, lt) * rayradiance * (1.0 - MISBRDFWeight);
+                    // For Every Bounce Of The Ray, We Need To Evaluate BXDF
+                    rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * costheta / lightpdf;
+                    return Emit(l, lt) * rayradiance * (1.0 - MISBXDFWeight);
                 }
             } else {
-                MISBRDFWeight = 1.0;
+                MISBXDFWeight = 1.0;
             }
         }
         return vec4(0.0);
     }
-    MISBRDFWeight = MISPowerHeuristicsBeta2(BRDFpdf, lightpdf);
+    MISBXDFWeight = MISPowerHeuristicsBeta2(BXDFpdf, lightpdf);
     return vec4(0.0);
 }
 
-vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float eta2Scale, inout float MISBRDFWeight, inout bool isTerminate, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
+vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBXDFWeight, inout bool isTerminate, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
     // Traces A Ray Along The Given Origin And Direction Then Calculates Light Interactions
     vec4 radiance = vec4(0.0);
     float hitdist = MAXDIST;
@@ -1575,94 +1657,33 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
     light lt;
     GetMaterialMix(mat, materialID);
     GetLightMix(lt, lightID);
-    // Intersection Of Two Different Refractive Index Refracting Objects Is Not Allowed
-    // But Now We Can Put One Refracting Object Inside Another
-    // But Note That Camera Inside A Refracting Object Won't Work Out Since We Assume Refractive Index Initially Is 1.0
-    float refractiveIndex = 1.0;
-    if (isOutside == 1) {
-        float prevRefractiveIndex = 1.0;
-        if (objectStackSize > 0) {
-            prevRefractiveIndex = materials[6 * objectStack[objectStackSize - 1].materialID + 4];
-        }
-        refractiveIndex = mat.refractiveIndex / prevRefractiveIndex;
-    } else {
-        float nextRefractiveIndex = 1.0;
-        if (objectStackSize > 1) {
-            nextRefractiveIndex = materials[6 * objectStack[objectStackSize - 2].materialID + 4];
-        }
-        refractiveIndex = nextRefractiveIndex / mat.refractiveIndex;
-    }
-    uint bxdfFlags = BXDF_DIFFUSE;
-    if (mat.roughness < 0.5) {
-        bxdfFlags = BXDF_SPECULAR;
-    }
-    if (mat.transmittance > 0.5) {
-        // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
-        /*if (isTotalInternalReflection(dot(inRay.dir, normal), refractiveIndex)) {
-            bxdfFlags = BXDF_SPECULAR;
-        } else {
-            bxdfFlags = BXDF_TRANSMIT;
-        }*/
-        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(dot(inRay.dir, normal), refractiveIndex)) {
-            bxdfFlags = BXDF_SPECULAR;
-        } else {
-            bxdfFlags = BXDF_TRANSMIT;
-        }
-    }
+    float refractiveIndex = GetRefractiveIndex(isOutside, mat.refractiveIndex, objectStack, objectStackSize);
+    uint bxdfFlags = GetBXDFFlags(dot(inRay.dir, normal), mat, refractiveIndex, seed);
     if (bxdfFlags == BXDF_TRANSMIT) {
-        eta2Scale *= refractiveIndex * refractiveIndex;
-        bool isObjectIDFound = false;
-        int stackID = -1;
-        for (int i = 0; i < OBJECT_STACK_SIZE; i++) {
-            if (objectStack[i].objectID == -1) {
-                if (isOutside == 1) {
-                    objectStack[i].objectID = objectID;
-                    objectStack[i].materialID = int(materialID);
-                    objectStackSize++;
-                }
-                break;
-            }
-            if (objectStack[i].objectID == objectID) {
-                isObjectIDFound = true;
-                stackID = i;
-                break;
-            }
-        }
-        if (isObjectIDFound && (isOutside == -1)) {
-            for (int i = (stackID + 1); i < OBJECT_STACK_SIZE; i++) {
-                objectStack[i - 1] = objectStack[i];
-                if (objectStack[i].objectID == -1) {
-                    break;
-                }
-            }
-            objectStack[OBJECT_STACK_SIZE - 1] = stack(-1, -1);
-            objectStackSize--;
-        }
+        UpdateObjectStack(isOutside, objectID, materialID, objectStack, objectStackSize);
     }
     Ray outRay = inRay;
     if (isHit) {
         // If The Ray Hits The Light Source
         if (lt.emission.y > 0.0) {
-            radiance = Emit(l, lt) * rayradiance * MISBRDFWeight;
+            radiance = Emit(l, lt) * rayradiance * MISBXDFWeight;
             // Terminate The Path If The Ray Hits The Light Source
             isTerminate = true;
             return radiance;
         }
         // Calculate The Next Ray's Origin And Direction
         outRay.origin = fma(inRay.dir, vec3(hitdist), inRay.origin);
-        outRay.dir = SampleBRDF(inRay.dir, normal, mat, refractiveIndex, bxdfFlags, seed);
-        float BRDFpdf = BRDFPDF(outRay.dir, normal, bxdfFlags);
+        outRay.dir = SampleBXDF(inRay.dir, normal, mat, refractiveIndex, bxdfFlags, seed);
+        float BXDFpdf = BXDFPDF(outRay.dir, normal, bxdfFlags);
         // Sample The Light Source Every Bounce
-        // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BRDF Sampling
-        radiance = SampleLightSource(l, rayradiance, inRay, outRay, normal, mat, refractiveIndex, bxdfFlags, seed, BRDFpdf, MISBRDFWeight);
-        // Evaluate The BRDF
+        // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BXDF Sampling
+        radiance = SampleLightSource(l, rayradiance, inRay, outRay, normal, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
+        // Evaluate The BXDF
         float costheta = dot(outRay.dir, normal);
-        rayradiance *= EvaluateBRDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * abs(costheta) / BRDFpdf;
+        rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * abs(costheta) / BXDFpdf;
         // Russian Roulette
         // Probability Of The Ray Can Be Anything From 0 To 1
-        // Account For Decrease In Ray Probability Due To Decrease In Ray Radiance Inside Medium
-        // By Multiplying Aggregate eta Factor(Net Refractive Index Change From Camera), We Neutralize The Decrease In Ray Probability
-        float rayProbability = clamp(max(rayradiance.x, max(rayradiance.y, max(rayradiance.z, rayradiance.w))) * eta2Scale, 0.0, 0.99);
+        float rayProbability = clamp(max(rayradiance.x, max(rayradiance.y, max(rayradiance.z, rayradiance.w))), 0.0, 0.99);
         if (RandomFloatPCG32(seed) > rayProbability) {
             // Randomly Terminate Ray Based On Probability
             isTerminate = true;
@@ -1683,8 +1704,7 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
     // Calculates The Incoming Radiance In The Given Ray
     vec4 radiance = vec4(0.0);
     vec4 rayradiance = vec4(1.0);
-    float eta2Scale = 1.0;
-    float MISBRDFWeight = 1.0;
+    float MISBXDFWeight = 1.0;
     bool isTerminate = false;
     int objectStackSize = 0;
     stack objectStack[OBJECT_STACK_SIZE];
@@ -1692,7 +1712,7 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
         objectStack[i] = stack(-1, -1);
     }
     for (int i = 0; i < pathLength; i++) {
-        radiance += TraceRay(l, rayradiance, ray, seed, eta2Scale, MISBRDFWeight, isTerminate, objectStack, objectStackSize);
+        radiance += TraceRay(l, rayradiance, ray, seed, MISBXDFWeight, isTerminate, objectStack, objectStackSize);
         if (isTerminate) {
             break;
         }

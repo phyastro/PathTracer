@@ -3098,7 +3098,7 @@ float sdfmaterial(in vec3 p)
     return 0.0;
 })"
 		};
-		static material newMaterial = { { 550.0f, 100.0f, 0 } };
+		static material newMaterial = { { 550.0f, 100.0f, 0 }, 1.0f, 1.0f, 0.0f };
 		static light newLight = { { 5500.0f, 1.0f } };
 
 		static std::vector<float> spectrumGraph{};
