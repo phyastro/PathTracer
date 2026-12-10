@@ -184,6 +184,71 @@ mat3 RotationMatrix(in vec3 angle) {
     return mX * mY * mZ;
 }
 
+// https://www.pcg-random.org/
+void PCG32(inout uint seed) {
+    uint state = seed * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    seed = (word >> 22u) ^ word;
+}
+
+float RandomFloatPCG32(inout uint seed) {
+    PCG32(seed);
+    return float(seed) / 0xFFFFFFFFu;
+}
+
+uint GenerateSeed(in ivec2 xy) {
+    // Actually This Is Not The Correct Way To Generate Seed
+    // This Is The Correct Implementation Which Has No Overlapping:
+    /* uint seed = (resolution.x * resolution.y) * renderFrame;  seed += xy.x + resolution.x * xy.y;*/
+    // But Because This Seed Crosses 32-Bit Limit Quickly, And Implementing In 64-Bit Makes Path Tracer Much Slower,
+    // That's Why I Implemented This Trick. Even If Pixels Seed Overlap With Other Pixels Somewhere, It Won't Affect The Result
+    uint seed = uint(renderFrame);
+    PCG32(seed);
+    seed += uint(abs(xy.x) + resolution.x * abs(xy.y));
+    return seed;
+}
+
+float hash(in vec2 xy) {
+    //uint seed = uint(mod(xy.x + 2880 * xy.y, 4294967295u));
+    uint seed = uint(mod(128 * xy.x + 2880 * xy.y + 29382209u, 4294967295u));
+    return RandomFloatPCG32(seed);
+}
+
+void SortMinMax(inout vec3 t1, inout vec3 t2) {
+    vec3 temp_t1 = t1;
+    vec3 temp_t2 = t2;
+    t1 = min(temp_t1, temp_t2);
+    t2 = max(temp_t1, temp_t2);
+}
+
+void OrthonormalBasis(inout vec3 b1, inout vec3 b2, in vec3 n) {
+    // Creates Orthogonal Vectors To Each Other And Normal
+    b1 = vec3(0.0, -1.0, 0.0);
+    b2 = vec3(-1.0, 0.0, 0.0);
+    if (n.z >= -0.9999999) {
+        float a = 1.0 / (1.0 + n.z);
+        float b = -n.x * n.y * a;
+        b1 = vec3(1.0 - (n.x * n.x * a), b, -n.x);
+        b2 = vec3(b, 1.0 - (n.y * n.y * a), -n.y);
+    }
+}
+
+vec3 ToLocal(in vec3 v, in vec3 n) {
+    // Convert World Space To Local Space Based On Normal Vector
+    vec3 s = vec3(0.0);
+    vec3 t = vec3(0.0);
+    OrthonormalBasis(s, t, n);
+    return vec3(dot(v, s), dot(v, t), dot(v, n));
+}
+
+vec3 ToWorld(in vec3 v, in vec3 n) {
+    // Convert Local Space To World Space Based On Normal Vector
+    vec3 s = vec3(0.0);
+    vec3 t = vec3(0.0);
+    OrthonormalBasis(s, t, n);
+    return s * v.x + t * v.y + n * v.z;
+}
+
 void UnpackSphere(inout sphere object, in int index) {
     // Unpack Sphere From Objects Array
     index *= 6;
@@ -344,43 +409,6 @@ void UpdateObjectStack(in int isOutside, in int objectID, in float materialID, i
         objectStack[OBJECT_STACK_SIZE - 1] = stack(-1, -1);
         objectStackSize--;
     }
-}
-
-// https://www.pcg-random.org/
-void PCG32(inout uint seed) {
-    uint state = seed * 747796405u + 2891336453u;
-    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    seed = (word >> 22u) ^ word;
-}
-
-float RandomFloatPCG32(inout uint seed) {
-    PCG32(seed);
-    return float(seed) / 0xFFFFFFFFu;
-}
-
-uint GenerateSeed(in ivec2 xy) {
-    // Actually This Is Not The Correct Way To Generate Seed
-    // This Is The Correct Implementation Which Has No Overlapping:
-    /* uint seed = (resolution.x * resolution.y) * renderFrame;  seed += xy.x + resolution.x * xy.y;*/
-    // But Because This Seed Crosses 32-Bit Limit Quickly, And Implementing In 64-Bit Makes Path Tracer Much Slower,
-    // That's Why I Implemented This Trick. Even If Pixels Seed Overlap With Other Pixels Somewhere, It Won't Affect The Result
-    uint seed = uint(renderFrame);
-    PCG32(seed);
-    seed += uint(abs(xy.x) + resolution.x * abs(xy.y));
-    return seed;
-}
-
-float hash(in vec2 xy) {
-    //uint seed = uint(mod(xy.x + 2880 * xy.y, 4294967295u));
-    uint seed = uint(mod(128 * xy.x + 2880 * xy.y + 29382209u, 4294967295u));
-    return RandomFloatPCG32(seed);
-}
-
-void SortMinMax(inout vec3 t1, inout vec3 t2) {
-    vec3 temp_t1 = t1;
-    vec3 temp_t2 = t2;
-    t1 = min(temp_t1, temp_t2);
-    t2 = max(temp_t1, temp_t2);
 }
 
 bool BoundingSphere(in Ray ray, in vec3 pos, in float radius2) {
@@ -1078,339 +1106,6 @@ bool Intersection(in Ray ray, inout float hitdist, inout vec3 normal, inout int 
     return isHit;
 }
 
-float SampleHeroWavelength(in float l_min, in float l_max, inout uint seed) {
-    // Uniform Inverted CDF For Sampling
-    return mix(l_min, l_max, RandomFloatPCG32(seed));
-}
-
-float InverseSampleWavelengthPDF(in float l_min, in float l_max) {
-    // Inverse Of Uniform PDF
-    return l_max - l_min;
-}
-
-// https://cgg.mff.cuni.cz/wp-content/uploads/2021/05/WNDWH14HWSS.pdf
-vec4 SampleWavelengths(in float l_h) {
-    // Generate Wavelengths By Applying Rotation Function On Hero Wavelength
-    return 390.0 + mod(l_h - 390.0 + 0.25 * vec4(1.0, 2.0, 3.0, 4.0) * 330.0, 330.0);
-}
-
-vec2 SampleUniformUnitDisk(inout uint seed) {
-    // Samples Uniformly Distributed Random Points On Unit Disk
-    vec2 random = vec2(RandomFloatPCG32(seed), RandomFloatPCG32(seed));
-    float phi = 2.0 * PI * random.y;
-    float d = sqrt(random.x);
-    return d * vec2(cos(phi), sin(phi));
-}
-
-vec3 SampleUniformUnitSphere(inout uint seed) {
-    // Samples Uniformly Distributed Random Points On Unit Sphere
-    // XYZ Coordinates Is Calculated Based On Longitude And Latitude
-    // Longitude Is Generated Uniformly And Sin Of Latitude Is Generated Uniformly
-    // Reason: If We Generate Latitude Uniformly, The Top And Bottom Of The Sphere Will Have More Points Than Other Regions
-    vec2 random = vec2(RandomFloatPCG32(seed), RandomFloatPCG32(seed));
-    float phi = 2.0 * PI * random.y;
-    float sinTheta = 2.0 * random.x - 1.0;
-    float cosTheta = sqrt(fma(-sinTheta, sinTheta, 1.0));
-    float x = cos(phi) * cosTheta;
-    float y = sin(phi) * cosTheta;
-    float z = sinTheta;
-    return vec3(x, y, z);
-}
-
-vec3 SampleCosineDirectionHemisphere(in vec3 normal, inout uint seed) {
-    // Generate Cosine Distributed Random Vectors Within Normals Hemisphere
-    vec3 sumvector = normal + SampleUniformUnitSphere(seed);
-    return normalize(sumvector);
-}
-
-float CosineDirectionPDF(in float cosTheta) {
-    // Idea: Integrating Over Cosine PDF Must Give 1
-    // Solution: Divide Cosine By Pi
-    // Note: Integrating Equation Is Solid Angle. Must Insert PDF Inside Integrals To Normalize
-    return cosTheta * INVPI;
-}
-
-vec3 SampleCosineUnitCone(inout uint seed, in float cosThetaMax) {
-    // Sampling Directions In Cone In Cosine Distribution
-    vec2 random = vec2(RandomFloatPCG32(seed), RandomFloatPCG32(seed));
-    float cosAlphaMax = 2.0 * cosThetaMax * cosThetaMax - 1.0;
-    float phi = 2.0 * PI * random.y;
-    float cosTheta = (1.0 - cosAlphaMax) * random.x + cosAlphaMax;
-    float sinTheta = sqrt(fma(-cosTheta, cosTheta, 1.0));
-    float x = cos(phi) * sinTheta;
-    float y = sin(phi) * sinTheta;
-    float z = cosTheta + 1.0;
-    return normalize(vec3(x, y, z));
-}
-
-float CosineUnitConePDF(in float cosTheta, in float cosThetaMax) {
-    // PDF For Sampling Directions In Cone In Cosine Distribution
-    return cosTheta / (PI * (1.0 - cosThetaMax * cosThetaMax));
-}
-
-vec4 SpectralPowerDistribution(in vec4 l, in float l_peak, in float d, in int invert) {
-    // Spectral Power Distribution Function Calculated On The Basis Of Peak Wavelength And Standard Deviation
-    // Using Gaussian Function To Predict Spectral Radiance
-    // In Reality, Spectral Radiance Function Has Different Shapes For Different Objects Also Looks Much Different Than This
-    vec4 x = (l - l_peak) / (2.0 * d * d);
-    vec4 radiance = exp(-x * x);
-    radiance = mix(radiance, 1.0 - radiance, invert);
-    return radiance;
-}
-
-vec4 BlackBodyRadiation(in vec4 l, in float T) {
-    // Plank's Law
-    return (1.1910429724e-16 * pow(l, vec4(-5.0))) / (exp(0.014387768775 / (l * T)) - 1.0);
-}
-
-float BlackBodyRadiationPeak(in float T) {
-    // Derived By Substituting Wien's Displacement Law On Plank's Law
-    return 4.0956746759e-6 * pow(T, 5.0);
-}
-
-vec4 Emit(in vec4 l, in light lt) {
-    // Calculates Light Emittance Based On Given Material
-    float temperature = max(lt.emission.x, 0.0);
-    vec4 lightEmission = (BlackBodyRadiation(l * 1e-9, temperature) / BlackBodyRadiationPeak(temperature)) * max(lt.emission.y, 0.0);
-    return lightEmission;
-}
-
-float RefractiveIndexWavelength(in float l, in float n, in float l_n, in float s) {
-    // My Own Function For Refractive Index
-    // Function Is Based On Observation How Graph Of Mathematrical Functions Look Like
-    // Made To Produce Change In Refractive Index Based On Wavelength
-    return fma(s, (l_n / l) - 1.0, n);
-}
-
-float RefractiveIndexBK7Glass(in float l) {
-    // Sellmeier Equation For Refractive Index Of BK7 Glass
-    l *= 1e-3;
-    float l2 = l * l;
-    float n2 = 1.0;
-    n2 += (1.03961212 * l2) / (l2 - 6.00069867e-3);
-    n2 += (0.231792344 * l2) / (l2 - 2.00179144e-2);
-    n2 += (1.01046945 * l2) / (l2 - 1.03560653e2);
-    return sqrt(n2);
-}
-
-/*
------------- Reference ------------
-// https://google.github.io/filament/Filament.md.html
-float D_GGX(float NoH, float a) {
-    float a2 = a * a;
-    float f = (NoH * a2 - NoH) * NoH + 1.0;
-    return a2 / (PI * f * f);
-}
-
-vec4 F_Schlick(float u, vec4 f0) {
-    return f0 + (vec4(1.0) - f0) * pow(1.0 - u, 5.0);
-}
-
-float V_SmithGGXCorrelated(float NoV, float NoL, float a) {
-    float a2 = a * a;
-    float GGXL = NoV * sqrt((-NoL * a2 + NoL) * NoL + a2);
-    float GGXV = NoL * sqrt((-NoV * a2 + NoV) * NoV + a2);
-    return 0.5 / (GGXV + GGXL);
-}
-
-float Fd_Lambert() {
-    return 1.0 / PI;
-}
-
-vec4 EvaluateBRDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat) {
-    // Evaluate The BRDF
-    inDir = -inDir;
-    vec3 h = normalize(outDir + inDir);
-
-    float NoV = abs(dot(normal, outDir)) + 1e-5;
-    float NoL = clamp(dot(normal, inDir), 0.0, 1.0);
-    float NoH = clamp(dot(normal, h), 0.0, 1.0);
-    float LoH = clamp(dot(inDir, h), 0.0, 1.0);
-
-    // perceptually linear roughness to roughness (see parameterization)
-    float perceptualRoughness = 0.2;
-    float roughness = perceptualRoughness * perceptualRoughness;
-
-    float D = D_GGX(NoH, roughness);
-    vec4 F = F_Schlick(LoH, vec4(1.0));
-    float V = V_SmithGGXCorrelated(NoV, NoL, roughness);
-
-    // specular BRDF
-    vec4 Fr = (D * V) * F;
-
-    // diffuse BRDF
-    vec4 diffuseColor = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
-    vec4 Fd = diffuseColor * Fd_Lambert();
-
-    return Fd * 0.5 + 0.5 * Fr;
-}
-*/
-
-vec3 Reflect(in vec3 wi, in vec3 normal) {
-    // Direction Of Normal Doesn't Matter, Whether It's Towards Or Away From Incident Direction
-    return wi - 2.0 * dot(wi, normal) * normal;
-}
-
-vec3 Refract(in vec3 wi, in vec3 normal, in float eta) {
-    // Here eta = Transmitted / Incidence Medium Refractive Index
-    // Direction Of Normal Doesn't Matter, Whether It's Towards Or Away From Incident Direction
-    eta = 1.0 / eta;
-    vec3 wt = wi;
-    float cosi = dot(wi, normal);
-    float sint2 = (1.0 - cosi * cosi) * eta * eta;
-    if (sint2 <= 1.0) {
-        float cost = sqrt(1.0 - sint2);
-        cost = (cosi < 0.0) ? -cost : cost;
-        wt = wi * eta + normal * (-cosi * eta + cost);
-    } else {
-        // Do Total Internal Reflection When Angle Is Greater Than The Critical Angle
-        wt = Reflect(wi, normal);
-    }
-    return wt;
-}
-
-bool isTotalInternalReflection(in float cosi, in float eta) {
-    // Here eta = Transmitted / Incidence Medium Refractive Index
-    eta = 1.0 / eta;
-    return (((1.0 - cosi * cosi) * eta * eta) <= 1.0) ? false : true;
-}
-
-float FresnelDielectricReflectance(in float cosi, in float eta) {
-    // Here eta = Transmitted / Incidence Medium Refractive Index
-    // Here When Angle Is More Than Critical Angle, Set Reflectance = 1, Which Means Total Internal Reflection
-    eta = 1.0 / eta;
-    float sint2 = (1.0 - cosi * cosi) * eta * eta;
-    float R = 1.0;
-    if (sint2 <= 1.0) {
-        float cost = sqrt(1.0 - sint2);
-        cost = (cosi < 0.0) ? -cost : cost;
-        float rParallel = (eta * cosi - cost) / (eta * cosi + cost);
-        float rPerpendicular = (cosi - eta * cost) / (cosi + eta * cost);
-        R = 0.5 * (rParallel * rParallel + rPerpendicular * rPerpendicular);
-    }
-    return R;
-}
-
-uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inout uint seed) {
-    uint bxdfFlags = BXDF_DIFFUSE;
-    if (mat.roughness < 0.5) {
-        bxdfFlags = BXDF_SPECULAR;
-    }
-    if (mat.transmittance > 0.5) {
-        // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
-        /*if (isTotalInternalReflection(dot(inRay.dir, normal), refractiveIndex)) {
-            bxdfFlags = BXDF_SPECULAR;
-        } else {
-            bxdfFlags = BXDF_TRANSMIT;
-        }*/
-        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
-            bxdfFlags = BXDF_SPECULAR;
-        } else {
-            bxdfFlags = BXDF_TRANSMIT;
-        }
-    }
-    return bxdfFlags;
-}
-
-vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
-    // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
-    // Compute Radiance Along Outgoing Direction w.r.t Incoming Irradiance
-    // Rendering Equation Intergral:
-    // Out-Radiance = Integral Of [BXDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
-    vec4 eval = vec4(0.0);
-    vec4 reflectance = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
-    if (bxdfFlags == BXDF_DIFFUSE) {
-        // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
-        // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
-        // The Out-Radiance / In-Radiance Should be Reflectance
-        eval = reflectance * INVPI;
-    }
-    if (bxdfFlags == BXDF_SPECULAR) {
-        // The Out-Radiance At w_r Is In-Radiance Everywhere Else, It Is Zero.
-        // The BRDF Is R * delta(w_o - w_r) / |cos(theta_o)|, w_r Is The Reflected Direction Of w_i
-        // There is 1.0 / |cos(theta_o)| Because In The Rendering Equation Intergral, There Is |cos(theta_o)| To Multiply
-        // It's Present In The Integral By Lambert's Law.
-        // The Delta Function Cancels With The BRDF PDF, So We Don't Need To Include It
-        eval = reflectance / abs(dot(outDir, normal));
-    }
-    if (bxdfFlags == BXDF_TRANSMIT) {
-        // The BTDF is (n_t / n_i)^2 * delta(w_o - w_t) / |cos(theta_o)|, w_t Is The Transmitted Direction Of w_i
-        // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
-        // Because The Total Solid Angle The Light Covers Gets Compressed To A Smaller Region That Is Within The Critial Angle
-        // The Delta Function Cancels With The BTDF PDF, So We Don't Need To Include It
-        eval = (refractiveIndex * refractiveIndex) * reflectance / abs(dot(outDir, normal));
-    }
-    return eval;
-}
-
-vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed) {
-    // Sample Directions Of BXDF
-    vec3 outDir = inDir;
-    if (bxdfFlags == BXDF_DIFFUSE) {
-        outDir = SampleCosineDirectionHemisphere(normal, seed);
-    }
-    if (bxdfFlags == BXDF_SPECULAR) {
-        // Since BRDF Is Non-Zero Only When Outgoing Direction Is Reflect(),
-        // We Sample It Only In That Direction
-        outDir = Reflect(inDir, normal);
-    }
-    if (bxdfFlags == BXDF_TRANSMIT) {
-        // Since BXDF Is Non-Zero Only When Outgoing Direction Is Refract(),
-        // We Sample It Only In That Direction
-        outDir = Refract(inDir, normal, refractiveIndex);
-    }
-    return outDir;
-}
-
-float BXDFPDF(in vec3 outDir, in vec3 normal, in uint bxdfFlags) {
-    // PDF For Sampling Directions Of BXDF
-    float pdf = 1.0;
-    if (bxdfFlags == BXDF_DIFFUSE) {
-        pdf = CosineDirectionPDF(dot(outDir, normal));
-    }
-    if (bxdfFlags == BXDF_SPECULAR) {
-        // We Are Only Sampling Direction Along The Reflected Direction
-        // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
-        // Which Gets Canceled With The BRDF
-        pdf = 1.0;
-    }
-    if (bxdfFlags == BXDF_TRANSMIT) {
-        // We Are Only Sampling Direction Along The Refractede Direction
-        // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
-        // Which Gets Canceled With The BTDF
-        pdf = 1.0;
-    }
-    return pdf;
-}
-
-void OrthonormalBasis(inout vec3 b1, inout vec3 b2, in vec3 n) {
-    // Creates Orthogonal Vectors To Each Other And Normal
-    b1 = vec3(0.0, -1.0, 0.0);
-    b2 = vec3(-1.0, 0.0, 0.0);
-    if (n.z >= -0.9999999) {
-        float a = 1.0 / (1.0 + n.z);
-        float b = -n.x * n.y * a;
-        b1 = vec3(1.0 - (n.x * n.x * a), b, -n.x);
-        b2 = vec3(b, 1.0 - (n.y * n.y * a), -n.y);
-    }
-}
-
-vec3 ToLocal(in vec3 v, in vec3 n) {
-    // Convert World Space To Local Space Based On Normal Vector
-    vec3 s = vec3(0.0);
-    vec3 t = vec3(0.0);
-    OrthonormalBasis(s, t, n);
-    return vec3(dot(v, s), dot(v, t), dot(v, n));
-}
-
-vec3 ToWorld(in vec3 v, in vec3 n) {
-    // Convert Local Space To World Space Based On Normal Vector
-    vec3 s = vec3(0.0);
-    vec3 t = vec3(0.0);
-    OrthonormalBasis(s, t, n);
-    return s * v.x + t * v.y + n * v.z;
-}
-
 bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     // Checks Whether The Light Source Is Occluded By The Objects In The Scene Or Not
     float hitdist = MAXDIST;
@@ -1583,6 +1278,332 @@ float SampleRandomLightSourcePDF() {
     return 1.0 / numObjects[6];
 }
 
+float SampleHeroWavelength(in float l_min, in float l_max, inout uint seed) {
+    // Uniform Inverted CDF For Sampling
+    return mix(l_min, l_max, RandomFloatPCG32(seed));
+}
+
+float InverseSampleWavelengthPDF(in float l_min, in float l_max) {
+    // Inverse Of Uniform PDF
+    return l_max - l_min;
+}
+
+// https://cgg.mff.cuni.cz/wp-content/uploads/2021/05/WNDWH14HWSS.pdf
+vec4 SampleWavelengths(in float l_h) {
+    // Generate Wavelengths By Applying Rotation Function On Hero Wavelength
+    return 390.0 + mod(l_h - 390.0 + 0.25 * vec4(1.0, 2.0, 3.0, 4.0) * 330.0, 330.0);
+}
+
+vec2 SampleUniformUnitDisk(inout uint seed) {
+    // Samples Uniformly Distributed Random Points On Unit Disk
+    vec2 random = vec2(RandomFloatPCG32(seed), RandomFloatPCG32(seed));
+    float phi = 2.0 * PI * random.y;
+    float d = sqrt(random.x);
+    return d * vec2(cos(phi), sin(phi));
+}
+
+vec3 SampleUniformUnitSphere(inout uint seed) {
+    // Samples Uniformly Distributed Random Points On Unit Sphere
+    // XYZ Coordinates Is Calculated Based On Longitude And Latitude
+    // Longitude Is Generated Uniformly And Sin Of Latitude Is Generated Uniformly
+    // Reason: If We Generate Latitude Uniformly, The Top And Bottom Of The Sphere Will Have More Points Than Other Regions
+    vec2 random = vec2(RandomFloatPCG32(seed), RandomFloatPCG32(seed));
+    float phi = 2.0 * PI * random.y;
+    float sinTheta = 2.0 * random.x - 1.0;
+    float cosTheta = sqrt(fma(-sinTheta, sinTheta, 1.0));
+    float x = cos(phi) * cosTheta;
+    float y = sin(phi) * cosTheta;
+    float z = sinTheta;
+    return vec3(x, y, z);
+}
+
+vec3 SampleCosineDirectionHemisphere(in vec3 normal, inout uint seed) {
+    // Generate Cosine Distributed Random Vectors Within Normals Hemisphere
+    vec3 sumvector = normal + SampleUniformUnitSphere(seed);
+    return normalize(sumvector);
+}
+
+float CosineDirectionPDF(in float cosTheta) {
+    // Idea: Integrating Over Cosine PDF Must Give 1
+    // Solution: Divide Cosine By Pi
+    // Note: Integrating Equation Is Solid Angle. Must Insert PDF Inside Integrals To Normalize
+    return cosTheta * INVPI;
+}
+
+vec3 SampleCosineUnitCone(inout uint seed, in float cosThetaMax) {
+    // Sampling Directions In Cone In Cosine Distribution
+    vec2 random = vec2(RandomFloatPCG32(seed), RandomFloatPCG32(seed));
+    float cosAlphaMax = 2.0 * cosThetaMax * cosThetaMax - 1.0;
+    float phi = 2.0 * PI * random.y;
+    float cosTheta = (1.0 - cosAlphaMax) * random.x + cosAlphaMax;
+    float sinTheta = sqrt(fma(-cosTheta, cosTheta, 1.0));
+    float x = cos(phi) * sinTheta;
+    float y = sin(phi) * sinTheta;
+    float z = cosTheta + 1.0;
+    return normalize(vec3(x, y, z));
+}
+
+float CosineUnitConePDF(in float cosTheta, in float cosThetaMax) {
+    // PDF For Sampling Directions In Cone In Cosine Distribution
+    return cosTheta / (PI * (1.0 - cosThetaMax * cosThetaMax));
+}
+
+vec4 SpectralPowerDistribution(in vec4 l, in float l_peak, in float d, in int invert) {
+    // Spectral Power Distribution Function Calculated On The Basis Of Peak Wavelength And Standard Deviation
+    // Using Gaussian Function To Predict Spectral Radiance
+    // In Reality, Spectral Radiance Function Has Different Shapes For Different Objects Also Looks Much Different Than This
+    vec4 x = (l - l_peak) / (2.0 * d * d);
+    vec4 radiance = exp(-x * x);
+    radiance = mix(radiance, 1.0 - radiance, invert);
+    return radiance;
+}
+
+vec4 BlackBodyRadiation(in vec4 l, in float T) {
+    // Plank's Law
+    return (1.1910429724e-16 * pow(l, vec4(-5.0))) / (exp(0.014387768775 / (l * T)) - 1.0);
+}
+
+float BlackBodyRadiationPeak(in float T) {
+    // Derived By Substituting Wien's Displacement Law On Plank's Law
+    return 4.0956746759e-6 * pow(T, 5.0);
+}
+
+vec4 Emit(in vec4 l, in light lt) {
+    // Calculates Light Emittance Based On Given Material
+    float temperature = max(lt.emission.x, 0.0);
+    vec4 lightEmission = (BlackBodyRadiation(l * 1e-9, temperature) / BlackBodyRadiationPeak(temperature)) * max(lt.emission.y, 0.0);
+    return lightEmission;
+}
+
+float RefractiveIndexWavelength(in float l, in float n, in float l_n, in float s) {
+    // My Own Function For Refractive Index
+    // Function Is Based On Observation How Graph Of Mathematrical Functions Look Like
+    // Made To Produce Change In Refractive Index Based On Wavelength
+    return fma(s, (l_n / l) - 1.0, n);
+}
+
+float RefractiveIndexBK7Glass(in float l) {
+    // Sellmeier Equation For Refractive Index Of BK7 Glass
+    l *= 1e-3;
+    float l2 = l * l;
+    float n2 = 1.0;
+    n2 += (1.03961212 * l2) / (l2 - 6.00069867e-3);
+    n2 += (0.231792344 * l2) / (l2 - 2.00179144e-2);
+    n2 += (1.01046945 * l2) / (l2 - 1.03560653e2);
+    return sqrt(n2);
+}
+
+vec3 Reflect(in vec3 wi, in vec3 normal) {
+    // Direction Of Normal Doesn't Matter, Whether It's Towards Or Away From Incident Direction
+    return wi - 2.0 * dot(wi, normal) * normal;
+}
+
+vec3 Refract(in vec3 wi, in vec3 normal, in float eta) {
+    // Here eta = Transmitted / Incidence Medium Refractive Index
+    // Direction Of Normal Doesn't Matter, Whether It's Towards Or Away From Incident Direction
+    eta = 1.0 / eta;
+    vec3 wt = wi;
+    float cosi = dot(wi, normal);
+    float sint2 = (1.0 - cosi * cosi) * eta * eta;
+    if (sint2 <= 1.0) {
+        float cost = sqrt(1.0 - sint2);
+        cost = (cosi < 0.0) ? -cost : cost;
+        wt = wi * eta + normal * (-cosi * eta + cost);
+    } else {
+        // Do Total Internal Reflection When Angle Is Greater Than The Critical Angle
+        wt = Reflect(wi, normal);
+    }
+    return wt;
+}
+
+bool isTotalInternalReflection(in float cosi, in float eta) {
+    // Here eta = Transmitted / Incidence Medium Refractive Index
+    eta = 1.0 / eta;
+    return (((1.0 - cosi * cosi) * eta * eta) <= 1.0) ? false : true;
+}
+
+float FresnelDielectricReflectance(in float cosi, in float eta) {
+    // Here eta = Transmitted / Incidence Medium Refractive Index
+    // Here When Angle Is More Than Critical Angle, Set Reflectance = 1, Which Means Total Internal Reflection
+    eta = 1.0 / eta;
+    float sint2 = (1.0 - cosi * cosi) * eta * eta;
+    float R = 1.0;
+    if (sint2 <= 1.0) {
+        float cost = sqrt(1.0 - sint2);
+        cost = (cosi < 0.0) ? -cost : cost;
+        float rParallel = (eta * cosi - cost) / (eta * cosi + cost);
+        float rPerpendicular = (cosi - eta * cost) / (cosi + eta * cost);
+        R = 0.5 * (rParallel * rParallel + rPerpendicular * rPerpendicular);
+    }
+    return R;
+}
+
+// For Everything About Microfacet Theory, BRDF:
+// https://www.pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory
+float D(in float cosThetam, in float alpha2) {
+    // Trowbridge-Reitz Distribution Function Of Microfacet Normals
+    // The Surface Is Assumed To Be Made Up of Tiny Ellipsoids Because Ellipsoid Can Take Many Shapes On Scaling,
+    // Whose Normals Have Following Distribution Function (Analytical Solution)
+    // The Ellipsoid Is Scaled Along The Axes, By 1/alpha_x And 1/alpha_y
+    float denom = 1.0 + ((alpha2 - 1.0) * cosThetam * cosThetam);
+    return alpha2 / (PI * denom * denom);
+}
+
+float Lambda(in vec3 dir, in vec3 normal, in float alpha2) {
+    // Trowbridge-Reitz Distribution (GGX Distribution) Lambda Function
+    float cosTheta = dot(dir, normal);
+    float tanTheta2 = (1.0 / (cosTheta * cosTheta)) - 1.0;
+    return 0.5 * (sqrt(1.0 + alpha2 * tanTheta2) - 1.0);
+}
+
+float G1(in vec3 dir, in vec3 normal, in float alpha2) {
+    // Fraction Of Microfacets That Are Visible In The View Direction
+    return 1.0 / (1.0 + Lambda(dir, normal, alpha2));
+}
+
+float G(in vec3 inDir, in vec3 outDir, in vec3 normal, in float alpha2) {
+    // Masking-Shadowing Function
+    return 1.0 / (1.0 + Lambda(inDir, normal, alpha2) + Lambda(outDir, normal, alpha2));
+}
+
+float Dw(in vec3 inDir, in vec3 normal, in vec3 microfacetNormal, in float alpha2) {
+    // Trowbridge-Reitz Distribution Function Of Visible Microfacet Normals
+    return G1(inDir, normal, alpha2) * D(dot(microfacetNormal, normal), alpha2) * abs(dot(inDir, microfacetNormal)) / abs(dot(inDir, normal));
+}
+
+// This Paper Explains Sampling VNDF Very Well And It Is The Main Source:
+// https://jcgt.org/published/0007/04/01/paper.pdf
+// PBRT-V4:
+// https://www.pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory
+vec3 SampleMicrofacetNormal(in vec3 inDir, in vec3 normal, in float alpha, inout uint seed) {
+    // The Surface Was Assumed To Be Made Of Tiny Ellipsoids Before,
+    // So We Need To Sample Points On Ellipsoid To Get The Desired Distribution
+    // Uniform Distribution Of Points(Sampling) On The Projected Area(Disk) Of The Ellipsoid,
+    // Is Equivalent To Sampling The VNDF Of Ellipsoid's NDF
+    vec3 wh = ToLocal(-inDir, normal);
+    // Sampling Hemisphere(alpha_x = 1, alpha_y = 1) Is Equivalent To Sampling Ellipsoid With General alpha With Below Transformation
+    wh = normalize(vec3(alpha * wh.x, alpha * wh.y, wh.z));
+    // Sample Points Uniformly On A Disk, The Disk Is The Projected Area Of Hemisphere In The Direction Of View Vector
+    vec2 p = SampleUniformUnitDisk(seed);
+    // This Transforms The Disk Into Projection Of The Visible Part Of Hemisphere
+    p.y = mix(sqrt(1.0 - p.x * p.x), p.y, 0.5 * (1.0 + wh.z));
+    // Project The Points Back Into Hemisphere
+    vec3 nh = ToWorld(vec3(p.x, p.y, sqrt(max(1.0 - p.x * p.x - p.y * p.y, 0.0))), wh);
+    // Transform Hemisphere's Normal Directions Into Ellipsoid's
+    nh = normalize(vec3(alpha * nh.x, alpha * nh.y, max(nh.z, 1e-6)));
+    return ToWorld(nh, normal);
+}
+
+uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inout uint seed) {
+    uint bxdfFlags = BXDF_DIFFUSE;
+    if (mat.roughness < 0.5) {
+        bxdfFlags = BXDF_SPECULAR;
+    }
+    if (mat.transmittance > 0.5) {
+        // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
+        /*if (isTotalInternalReflection(dot(inRay.dir, normal), refractiveIndex)) {
+            bxdfFlags = BXDF_SPECULAR;
+        } else {
+            bxdfFlags = BXDF_TRANSMIT;
+        }*/
+        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
+            bxdfFlags = BXDF_SPECULAR;
+        } else {
+            bxdfFlags = BXDF_TRANSMIT;
+        }
+    }
+    return bxdfFlags;
+}
+
+vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
+    // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
+    // Compute Radiance Along Outgoing Direction w.r.t Incoming Irradiance
+    // Rendering Equation Intergral:
+    // Out-Radiance = Integral Of [BXDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
+    vec4 eval = vec4(0.0);
+    vec4 reflectance = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
+    if (bxdfFlags == BXDF_DIFFUSE) {
+        // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
+        // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
+        // The Out-Radiance / In-Radiance Should be Reflectance
+        eval = reflectance * INVPI;
+    }
+    if (bxdfFlags == BXDF_SPECULAR) {
+        if (mat.roughness < 1e-3) {
+            // The Out-Radiance At w_r Is In-Radiance Everywhere Else, It Is Zero.
+            // The BRDF Is R * delta(w_o - w_r) / |cos(theta_o)|, w_r Is The Reflected Direction Of w_i
+            // There is 1.0 / |cos(theta_o)| Because In The Rendering Equation Intergral, There Is |cos(theta_o)| To Multiply
+            // It's Present In The Integral By Lambert's Law.
+            // The Delta Function Cancels With The BRDF PDF, So We Don't Need To Include It
+            eval = reflectance / abs(dot(outDir, normal));
+        } else {
+            // Cook-Torrance GGX BRDF
+            float alpha2 = mat.roughness * mat.roughness;
+            vec3 microfacetNormal = normalize(-inDir + outDir);
+            eval = reflectance * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) / (4.0 * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
+        }
+    }
+    if (bxdfFlags == BXDF_TRANSMIT) {
+        // The BTDF is (n_t / n_i)^2 * delta(w_o - w_t) / |cos(theta_o)|, w_t Is The Transmitted Direction Of w_i
+        // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
+        // Because The Total Solid Angle The Light Covers Gets Compressed To A Smaller Region That Is Within The Critial Angle
+        // The Delta Function Cancels With The BTDF PDF, So We Don't Need To Include It
+        eval = (refractiveIndex * refractiveIndex) * reflectance / abs(dot(outDir, normal));
+    }
+    return eval;
+}
+
+vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed) {
+    // Sample Directions Of BXDF
+    vec3 outDir = inDir;
+    if (bxdfFlags == BXDF_DIFFUSE) {
+        outDir = SampleCosineDirectionHemisphere(normal, seed);
+    }
+    if (bxdfFlags == BXDF_SPECULAR) {
+        // Since BRDF Is Non-Zero Only When Outgoing Direction Is Reflect(),
+        // We Sample It Only In That Direction
+        if (mat.roughness < 1e-3) {
+            outDir = Reflect(inDir, normal);
+        } else {
+            vec3 microfacetNormal = SampleMicrofacetNormal(inDir, normal, mat.roughness, seed);
+            outDir = Reflect(inDir, microfacetNormal);
+        }
+    }
+    if (bxdfFlags == BXDF_TRANSMIT) {
+        // Since BTDF Is Non-Zero Only When Outgoing Direction Is Refract(),
+        // We Sample It Only In That Direction
+        outDir = Refract(inDir, normal, refractiveIndex);
+    }
+    return outDir;
+}
+
+float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in uint bxdfFlags) {
+    // PDF For Sampling Directions Of BXDF
+    float pdf = 1.0;
+    if (bxdfFlags == BXDF_DIFFUSE) {
+        pdf = CosineDirectionPDF(dot(outDir, normal));
+    }
+    if (bxdfFlags == BXDF_SPECULAR) {
+        // We Are Only Sampling Direction Along The Reflected Direction
+        // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
+        // Which Gets Canceled With The BRDF
+        if (mat.roughness < 1e-3) {
+            pdf = 1.0;
+        } else {
+            float alpha2 = mat.roughness * mat.roughness;
+            vec3 microfacetNormal = normalize(-inDir + outDir);
+            pdf = Dw(inDir, normal, microfacetNormal, alpha2) / (4.0 * abs(dot(inDir, microfacetNormal)));
+        }
+    }
+    if (bxdfFlags == BXDF_TRANSMIT) {
+        // We Are Only Sampling Direction Along The Refractede Direction
+        // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
+        // Which Gets Canceled With The BTDF
+        pdf = 1.0;
+    }
+    return pdf;
+}
+
 // https://graphics.stanford.edu/papers/veach_thesis/thesis.pdf
 float MISPowerHeuristicsBeta2(in float pdf1, in float pdf2) {
     // MIS Weights
@@ -1597,6 +1618,11 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
     float lightIDOut = -1.0;
     int lightObjectID = 0;
     float lightpdf = 0.0;
+    if (((bxdfFlags == BXDF_SPECULAR) && (mat.roughness < 1e-3)) || (bxdfFlags == BXDF_TRANSMIT)) {
+        // Then lightpdf Has To Be 0, So No Need To Evaluate Anything Related To Light Source Sampling
+        MISBXDFWeight = MISPowerHeuristicsBeta2(BXDFpdf, 0.0);
+        return vec4(0.0);
+    }
     if (numObjects[6] > 0) {
         // Pick Random Light Source
         lightObjectID = SampleRandomLightSource(seed, boundingRadius, lightPos, lightIDOut);
@@ -1610,8 +1636,6 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
         // Light Source Sampling PDF And MIS
         lightpdf = SampleRandomLightSourcePDF();
         lightpdf *= CosineUnitConePDF(dot(outRay.dir, lightDir), costhetaMax);
-        lightpdf = (bxdfFlags == BXDF_SPECULAR) ? 0.0 : lightpdf;
-        lightpdf = (bxdfFlags == BXDF_TRANSMIT) ? 0.0 : lightpdf;
         MISBXDFWeight = MISPowerHeuristicsBeta2(BXDFpdf, lightpdf);
         // We Can Avoid Visibility Test If costheta < 0 And Needed For Evaluating BXDF
         float costheta = dot(outRay.dir, normal);
@@ -1674,7 +1698,7 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
         // Calculate The Next Ray's Origin And Direction
         outRay.origin = fma(inRay.dir, vec3(hitdist), inRay.origin);
         outRay.dir = SampleBXDF(inRay.dir, normal, mat, refractiveIndex, bxdfFlags, seed);
-        float BXDFpdf = BXDFPDF(outRay.dir, normal, bxdfFlags);
+        float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, bxdfFlags);
         // Sample The Light Source Every Bounce
         // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BXDF Sampling
         radiance = SampleLightSource(l, rayradiance, inRay, outRay, normal, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
@@ -1719,45 +1743,6 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
     }
     return radiance;
 }
-
-/*
-void TracePathLens(in float l, inout Ray ray, in vec3 forwardDir) {
-    // Trace The Path Through The BiConvex Lens
-    lens object;
-    object.radius = lensRadius;
-    object.focalLength = lensFocalLength;
-    object.thickness = lensThickness;
-    object.isConverging = true;
-    object.pos = cameraPos.xyz + forwardDir * lensDistance;
-    object.rotation = vec3(0.0, 90.0 - cameraAngle.y, cameraAngle.x);
-    object.materialID = 0;
-    for (int i = 0; i < 2; i++) {
-        float hitdist = 1e6;
-        vec3 normal = vec3(0.0);
-        int isOutside = 1;
-        float materialID = 0.0;
-        float lightID = -1.0;
-        bool isIntersect = LensIntersection(ray, object, hitdist, normal, isOutside, materialID, lightID);
-        // Calculate The Refractive Index
-        float n1 = 1.0;
-        float n2 = 1.0;
-        if (isOutside == 1) {
-            n1 = 1.0;
-            n2 = RefractiveIndexBK7Glass(l);
-        } else {
-            n1 = RefractiveIndexBK7Glass(l);
-            n2 = 1.0;
-        }
-        float n12 = n1 / n2;
-        // Wavelength Changes As Refractive Index Changes
-        // lambda = lamda_0 / n
-        l = l * n12;
-        // Calculate The Next Ray's Origin And Direction
-        ray.origin = fma(ray.dir, vec3(hitdist), ray.origin);
-        ray.dir = refract(ray.dir, normal, n12);
-    }
-}
-*/
 
 void Accumulate(in vec3 inColor, inout vec3 outColor, in float temporalAccumulateAmount) {
     // Temporal Accumulation Based On Given Parameters When Scene Is Dynamic And Accumulation When Scene Is Static
