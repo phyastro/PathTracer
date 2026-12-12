@@ -249,6 +249,11 @@ vec3 ToWorld(in vec3 v, in vec3 n) {
     return s * v.x + t * v.y + n * v.z;
 }
 
+bool isVectorTooSmall(in vec3 vector) {
+    vector = abs(vector);
+    return max(vector.x, max(vector.y, vector.z)) < 1e-6;
+}
+
 void UnpackSphere(inout sphere object, in int index) {
     // Unpack Sphere From Objects Array
     index *= 6;
@@ -816,9 +821,10 @@ bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3
         normal.x = 4.0 * (p.x * term1 - 2.0 * object.a * (object.a * p.x - object.c * object.d));
         normal.y = 4.0 * p.z * term1;
         normal.z = 4.0 * p.y * (term1 - 2.0 * object.b * object.b);
-        float term2 = dot(o, o) + object.b * object.b - object.d * object.d;
-        float term3 = object.a * o.x - object.c * object.d;
-        isOutside = ((term2 * term2) < (4.0 * (term3 * term3 + object.b * object.b * o.y * o.y))) ? -1 : 1;
+        vec3 mid = 0.5 * (o + p);
+        float term2 = dot(mid, mid) + object.b * object.b - object.d * object.d;
+        float term3 = object.a * mid.x - object.c * object.d;
+        isOutside = ((term2 * term2) < (4.0 * (term3 * term3 + object.b * object.b * mid.y * mid.y))) ? -1 : 1;
         normal = matrix * normalize(normal) * isOutside;
         materialID = float(object.materialID);
         lightID = float(object.lightID);
@@ -1091,7 +1097,7 @@ bool Intersection(in Ray ray, inout float hitdist, inout vec3 normal, inout int 
         objectID = offset;
         isHit = isHit || true;
     }
-
+/*
     ray.origin -= vec3(-3.0, 1.06, -6.0);
     if (SmoothCuboid(ray, hitdist, normal, isOutside, materialID, lightID)) {
         isHit = isHit || true;
@@ -1102,7 +1108,7 @@ bool Intersection(in Ray ray, inout float hitdist, inout vec3 normal, inout int 
     if (Thritorius(ray, hitdist, normal, isOutside, materialID, lightID)) {
         isHit = isHit || true;
     }
-
+*/
     return isHit;
 }
 
@@ -1192,7 +1198,7 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     if (SphereTracing(ray, hitdist, normal, isOutside, materialID, lightID, iterations)) {
         objectID = -1;
     }
-
+/*
     ray.origin -= vec3(-3.0, 1.06, -6.0);
     if (SmoothCuboid(ray, hitdist, normal, isOutside, materialID, lightID)) {
         objectID = -1;
@@ -1203,7 +1209,7 @@ bool LightSourceVisibilityCheck(in Ray ray, in int lightObjectID) {
     if (Thritorius(ray, hitdist, normal, isOutside, materialID, lightID)) {
         objectID = -1;
     }
-
+*/
     if (objectID == lightObjectID) {
         return true;
     }
@@ -1501,7 +1507,7 @@ uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inou
     }
     if (mat.transmittance > 0.5) {
         // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
-        /*if (isTotalInternalReflection(dot(inRay.dir, normal), refractiveIndex)) {
+        /*if (isTotalInternalReflection(cosi, refractiveIndex)) {
             bxdfFlags = BXDF_SPECULAR;
         } else {
             bxdfFlags = BXDF_TRANSMIT;
@@ -1537,18 +1543,39 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in m
             // The Delta Function Cancels With The BRDF PDF, So We Don't Need To Include It
             eval = reflectance / abs(dot(outDir, normal));
         } else {
-            // Cook-Torrance GGX BRDF
             float alpha2 = mat.roughness * mat.roughness;
+            // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
             vec3 microfacetNormal = normalize(-inDir + outDir);
+            // Cook-Torrance GGX BRDF
             eval = reflectance * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) / (4.0 * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
+            // Since We Are Doing VNDF Sampling, There Are No Backfacing Microfacet Normals,
+            // For Both Incident And Outgoing Directions, Hence We Don't Have To Check It.
         }
     }
     if (bxdfFlags == BXDF_TRANSMIT) {
-        // The BTDF is (n_t / n_i)^2 * delta(w_o - w_t) / |cos(theta_o)|, w_t Is The Transmitted Direction Of w_i
         // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
         // Because The Total Solid Angle The Light Covers Gets Compressed To A Smaller Region That Is Within The Critial Angle
-        // The Delta Function Cancels With The BTDF PDF, So We Don't Need To Include It
-        eval = (refractiveIndex * refractiveIndex) * reflectance / abs(dot(outDir, normal));
+        if ((mat.roughness < 1e-3) || (abs(refractiveIndex - 1.0) < 1e-4)) {
+            // The BTDF is (n_t / n_i)^2 * delta(w_o - w_t) / |cos(theta_o)|, w_t Is The Transmitted Direction Of w_i
+            // The Delta Function Cancels With The BTDF PDF, So We Don't Need To Include It
+            eval = reflectance / abs(dot(outDir, normal));
+            eval *= refractiveIndex * refractiveIndex;
+        } else {
+            float alpha2 = mat.roughness * mat.roughness;
+            // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
+            vec3 microfacetNormal = inDir - outDir * refractiveIndex;
+            if (isVectorTooSmall(microfacetNormal)) {
+                microfacetNormal = inDir;
+            } else {
+                microfacetNormal = normalize(microfacetNormal);
+            }
+            // Cook-Torrance GGX BTDF
+            float denom = dot(outDir, microfacetNormal) - refractiveIndex * dot(inDir, microfacetNormal);
+            eval = reflectance * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) * abs(dot(inDir, microfacetNormal)) * abs(dot(outDir, microfacetNormal)) / (denom * denom * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
+            eval *= refractiveIndex * refractiveIndex;
+            // Since We Are Doing VNDF Sampling, There Are No Backfacing Microfacet Normals,
+            // For Both Incident And Outgoing Directions, Hence We Don't Have To Check It.
+        }
     }
     return eval;
 }
@@ -1560,46 +1587,67 @@ vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refract
         outDir = SampleCosineDirectionHemisphere(normal, seed);
     }
     if (bxdfFlags == BXDF_SPECULAR) {
-        // Since BRDF Is Non-Zero Only When Outgoing Direction Is Reflect(),
-        // We Sample It Only In That Direction
         if (mat.roughness < 1e-3) {
+            // Since BRDF Is Non-Zero Only When Outgoing Direction Is Reflect(),
+            // We Sample It Only In That Direction
             outDir = Reflect(inDir, normal);
         } else {
+            // Trowbrige-Reitz(GGX) VNDF Sampling For Microfacet Normals
             vec3 microfacetNormal = SampleMicrofacetNormal(inDir, normal, mat.roughness, seed);
             outDir = Reflect(inDir, microfacetNormal);
         }
     }
     if (bxdfFlags == BXDF_TRANSMIT) {
-        // Since BTDF Is Non-Zero Only When Outgoing Direction Is Refract(),
-        // We Sample It Only In That Direction
-        outDir = Refract(inDir, normal, refractiveIndex);
+        if ((mat.roughness < 1e-3) || (abs(refractiveIndex - 1.0) < 1e-4)) {
+            // Since BTDF Is Non-Zero Only When Outgoing Direction Is Refract(),
+            // We Sample It Only In That Direction
+            outDir = Refract(inDir, normal, refractiveIndex);
+        } else {
+            // Trowbrige-Reitz(GGX) VNDF Sampling For Microfacet Normals
+            vec3 microfacetNormal = SampleMicrofacetNormal(inDir, normal, mat.roughness, seed);
+            outDir = Refract(inDir, microfacetNormal, refractiveIndex);
+        }
     }
     return outDir;
 }
 
-float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in uint bxdfFlags) {
+float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
     // PDF For Sampling Directions Of BXDF
     float pdf = 1.0;
     if (bxdfFlags == BXDF_DIFFUSE) {
         pdf = CosineDirectionPDF(dot(outDir, normal));
     }
     if (bxdfFlags == BXDF_SPECULAR) {
-        // We Are Only Sampling Direction Along The Reflected Direction
-        // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
-        // Which Gets Canceled With The BRDF
         if (mat.roughness < 1e-3) {
+            // We Are Only Sampling Direction Along The Reflected Direction
+            // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
+            // Which Gets Canceled With The BRDF
             pdf = 1.0;
         } else {
             float alpha2 = mat.roughness * mat.roughness;
+            // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
             vec3 microfacetNormal = normalize(-inDir + outDir);
             pdf = Dw(inDir, normal, microfacetNormal, alpha2) / (4.0 * abs(dot(inDir, microfacetNormal)));
         }
     }
     if (bxdfFlags == BXDF_TRANSMIT) {
-        // We Are Only Sampling Direction Along The Refractede Direction
-        // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
-        // Which Gets Canceled With The BTDF
-        pdf = 1.0;
+        if ((mat.roughness < 1e-3) || (abs(refractiveIndex - 1.0) < 1e-4)) {
+            // We Are Only Sampling Direction Along The Refractede Direction
+            // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
+            // Which Gets Canceled With The BTDF
+            pdf = 1.0;
+        } else {
+            float alpha2 = mat.roughness * mat.roughness;
+            // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
+            vec3 microfacetNormal = inDir - outDir * refractiveIndex;
+            if (isVectorTooSmall(microfacetNormal)) {
+                microfacetNormal = inDir;
+            } else {
+                microfacetNormal = normalize(microfacetNormal);
+            }
+            float denom = dot(outDir, microfacetNormal) - refractiveIndex * dot(inDir, microfacetNormal);
+            pdf = Dw(inDir, normal, microfacetNormal, alpha2) * abs(dot(inDir, microfacetNormal)) / (denom * denom);
+        }
     }
     return pdf;
 }
@@ -1698,7 +1746,7 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
         // Calculate The Next Ray's Origin And Direction
         outRay.origin = fma(inRay.dir, vec3(hitdist), inRay.origin);
         outRay.dir = SampleBXDF(inRay.dir, normal, mat, refractiveIndex, bxdfFlags, seed);
-        float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, bxdfFlags);
+        float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags);
         // Sample The Light Source Every Bounce
         // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BXDF Sampling
         radiance = SampleLightSource(l, rayradiance, inRay, outRay, normal, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);

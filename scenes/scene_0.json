@@ -1,6 +1,6 @@
 {
     "camera": {
-        "numShots": 3,
+        "numShots": 4,
         "position": [
             [
                 6.332,
@@ -16,6 +16,11 @@
                 6.87775,
                 4.7334,
                 -8.63131
+            ],
+            [
+                -3.23098,
+                4.15838,
+                3.91055
             ]
         ],
         "angle": [
@@ -30,9 +35,17 @@
             [
                 324.09308,
                 -30.01198
+            ],
+            [
+                148.21799,
+                -24.9479
             ]
         ],
         "uvCenter": [
+            [
+                0.0,
+                0.0
+            ],
             [
                 0.0,
                 0.0
@@ -49,9 +62,11 @@
         "uvSize": [
             1.0,
             1.0,
+            1.0,
             1.0
         ],
         "eV": [
+            1.0,
             1.0,
             1.0,
             1.0
@@ -59,14 +74,17 @@
         "size": [
             0.057,
             0.057,
+            0.057,
             0.057
         ],
         "apertureSize": [
             0.15,
             0.0025,
-            0.0025
+            0.0025,
+            0.15
         ],
         "apertureDistance": [
+            0.05,
             0.05,
             0.05,
             0.05
@@ -74,7 +92,8 @@
         "focalDistance": [
             6.0,
             10.0,
-            9.0
+            9.0,
+            6.0
         ]
     },
     "sphere": [
@@ -157,7 +176,7 @@
             "focalLength": 1.0,
             "thickness": 0.0,
             "isConverging": true,
-            "materialID": 1,
+            "materialID": 4,
             "lightID": 0
         }
     ],
@@ -204,7 +223,7 @@
                 "sigma": 6.0,
                 "isInvert": false
             },
-            "roughness": 1.0,
+            "roughness": 0.0,
             "refractiveIndex": 1.0,
             "transmittance": 0.0
         },
@@ -217,6 +236,16 @@
             "roughness": 1.0,
             "refractiveIndex": 1.0,
             "transmittance": 0.0
+        },
+        {
+            "reflection": {
+                "peakWavelength": 550.0,
+                "sigma": 100.0,
+                "isInvert": false
+            },
+            "roughness": 0.0,
+            "refractiveIndex": 1.5,
+            "transmittance": 1.0
         }
     ],
     "light": [
