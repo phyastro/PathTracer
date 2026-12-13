@@ -483,6 +483,8 @@ bool PlaneIntersection(in Ray ray, in plane object, inout float hitdist, inout v
         normal = faceforward(vec3(0.0, 1.0, 0.0), ray.dir, vec3(0.0, 1.0, 0.0));
         isOutside = 1;
         materialID = float(object.materialID);
+        vec3 p = fma(ray.dir, vec3(t), ray.origin);
+        materialID = ((((p.x - floor(p.x)) > 0.5) && ((p.z - floor(p.z)) > 0.5)) || (((p.x - floor(p.x)) <= 0.5) && ((p.z - floor(p.z)) <= 0.5))) ? 4.0 : 5.0;
         lightID = float(object.lightID);
         return true;
     }
@@ -932,7 +934,8 @@ bool SearchSDF(in vec3 p, in vec3 invdir, inout vec2 tMinMax, inout uint set1, i
 }
 
 bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID, inout int i) {
-    float t = 1e-3;
+    // Anything Within MINDIST Is Ignored, So Start With Initial Distance, MINDIST
+    float t = MINDIST;
     float insT = 0.0;
     float omegaMax = 1.70;
     float omegaSpeed = 0.25;
@@ -953,7 +956,7 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int
     } else {
         return false;
     }
-    float k = sign(SDF(ray.origin, set1, set2, set3, set4));
+    float k = sign(SDF(p, set1, set2, set3, set4));
 
     for (i = 0; i < 512; i++) {
         // Calculate SDF
@@ -969,6 +972,8 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int
             continue;
         }
         // Minimum Distance
+        // TODO: Different Materials Use Different SDFRes For Optimization
+        // Note: Refraction Requries Very Small SDFRes, Where As Reflection Doesn't Need Precise Intersection
         if (abs(radius) < SDFRes) {
             break;
         }
@@ -1004,11 +1009,9 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int
     }
 
     if (t < hitdist) {
-        // Refraction Works With + And Diffuse Reflection With -, Yet To Be Fixed.
-        //hitdist = t + 1e-3;
-        hitdist = t - 1e-3;
+        hitdist = t;
         p = fma(ray.dir, vec3(t), ray.origin);
-        isOutside = (SDF(ray.origin, set1, set2, set3, set4) < 0.0) ? -1 : 1;
+        isOutside = int(k);
         normal = CalculateNumericalSDFNormals(p, set1, set2, set3, set4) * isOutside;
         materialID = SDFMATERIAL(p, set1, set2, set3, set4);
         lightID = -1.0;
@@ -2052,6 +2055,10 @@ void main() {
     }
     ivec2 globalInvocationID = ivec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y + offset);
     if ((globalInvocationID.x >= resolution.x) || (globalInvocationID.y >= resolution.y)) {
+        return;
+    }
+    ivec2 coord = ivec2(ivec2(globalInvocationID.xy) / res) * res;
+    if (!((coord.x == globalInvocationID.x) && (coord.y == globalInvocationID.y))) {
         return;
     }
     int coords = globalInvocationID.x + resolution.x * globalInvocationID.y;

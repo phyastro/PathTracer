@@ -46,16 +46,14 @@ vec2 mandelbulb(in vec3 p) {
 
 float sdf(in vec3 p)
 {
-    p -= vec3(6.0, 0.0, 0.0);
     float s1 = length(p) - 1.0;
     float s2 = length(vec3(p.x, p.y - 1.0, p.z)) - 0.7;
     float s3 = length(vec3(p.x - 0.25, p.y - 1.25, p.z - 0.5)) - 0.25;
     float s4 = length(vec3(p.x + 0.25, p.y - 1.25, p.z - 0.5)) - 0.25;
-    return smin(mandelbulb(p + vec3(6.0, 0.0, 0.0)).x, smin(smin(smin(s1, s2), s3), s4));
+    return smin(mandelbulb(p).x, smin(smin(smin(s1, s2, 0.02), s3, 0.02), s4, 0.02), 0.02);
 }
 
 float sdfmaterial(in vec3 p)
 {
-    float factor = abs(sin(3.0 * dot(p, p) + 1.5 * mandelbulb(p).y));
-    return mix(3.0, 4.0, factor);
+    return 3.0;
 }
