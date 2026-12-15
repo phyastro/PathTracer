@@ -19,6 +19,9 @@ precision highp float;
 #define BXDF_DIFFUSE 1
 #define BXDF_SPECULAR 2
 #define BXDF_TRANSMIT 4
+#define BXDF_METALLIC 8
+#define BXDF_CLEARCOAT 16
+#define BXDF_CLEAR 32
 
 const uint SHADER_LOCAL_GROUP_SIZE_X = 16;
 const uint SHADER_LOCAL_GROUP_SIZE_Y = 16;
@@ -139,10 +142,10 @@ struct sdf {
 };
 
 struct material {
-    vec3 reflection;
+    vec4 spectrum;
     float roughness;
     float refractiveIndex;
-    float transmittance;
+    int type;
 };
 
 struct light {
@@ -318,13 +321,14 @@ void UnpackSDF(inout sdf object, in int index) {
 
 void UnpackMaterial(inout material mat, in int index) {
     // Unpack Material From Materials Array
-    index *= 6;
-    mat.reflection.x = materials[index];
-    mat.reflection.y = materials[index + 1];
-    mat.reflection.z = materials[index + 2];
-    mat.roughness = materials[index + 3];
-    mat.refractiveIndex = materials[index + 4];
-    mat.transmittance = materials[index + 5];
+    index *= 7;
+    mat.spectrum.x = materials[index];
+    mat.spectrum.y = materials[index + 1];
+    mat.spectrum.z = materials[index + 2];
+    mat.spectrum.w = materials[index + 3];
+    mat.roughness = materials[index + 4];
+    mat.refractiveIndex = materials[index + 5];
+    mat.type = int(materials[index + 6]);
 }
 
 void UnpackLight(inout light lt, in int index) {
@@ -349,12 +353,14 @@ void GetMaterialMix(inout material mat, in float materialID) {
     UnpackMaterial(material2, int(ceil(materialID)));
 
     float x = materialID - floor(materialID);
-    mat.reflection.x = mix(material1.reflection.x, material2.reflection.x, x);
-    mat.reflection.y = mix(material1.reflection.y, material2.reflection.y, x);
-    mat.reflection.z = mix(material1.reflection.z, material2.reflection.z, x);
+    mat.spectrum.x = mix(material1.spectrum.x, material2.spectrum.x, x);
+    mat.spectrum.y = mix(material1.spectrum.y, material2.spectrum.y, x);
+    mat.spectrum.z = mix(material1.spectrum.z, material2.spectrum.z, x);
+    mat.spectrum.w = mix(material1.spectrum.w, material2.spectrum.w, x);
     mat.roughness = mix(material1.roughness, material2.roughness, x);
     mat.refractiveIndex = mix(material1.refractiveIndex, material2.refractiveIndex, x);
-    mat.transmittance = mix(material1.transmittance, material2.transmittance, x);
+    // Combining Different Material Types Is Not Allowed!
+    mat.type = (material1.type == material2.type) ? material1.type : 0;
 }
 
 void GetLightMix(inout light lt, in float lightID) {
@@ -1504,22 +1510,35 @@ vec3 SampleMicrofacetNormal(in vec3 inDir, in vec3 normal, in float alpha, inout
 }
 
 uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inout uint seed) {
-    uint bxdfFlags = BXDF_DIFFUSE;
-    if (mat.roughness < 0.5) {
-        bxdfFlags = BXDF_SPECULAR;
+    uint bxdfFlags = 0;
+    if (mat.type == 1) {
+        // Diffuse Materials
+        bxdfFlags = bxdfFlags | BXDF_DIFFUSE;
+        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
+            bxdfFlags = bxdfFlags | BXDF_SPECULAR;
+        }
+        return bxdfFlags;
     }
-    if (mat.transmittance > 0.5) {
+    if (mat.type == 2) {
+        // Metallic Materials
+        bxdfFlags = bxdfFlags | (BXDF_SPECULAR | BXDF_METALLIC);
+        return bxdfFlags;
+    }
+    if (mat.type == 3) {
+        // Dielectric Materials
         // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
         /*if (isTotalInternalReflection(cosi, refractiveIndex)) {
-            bxdfFlags = BXDF_SPECULAR;
+            bxdfFlags = bxdfFlags | BXDF_SPECULAR;
         } else {
-            bxdfFlags = BXDF_TRANSMIT;
+            bxdfFlags = bxdfFlags | BXDF_TRANSMIT;
         }*/
         if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
-            bxdfFlags = BXDF_SPECULAR;
+            bxdfFlags = bxdfFlags | BXDF_SPECULAR;
         } else {
-            bxdfFlags = BXDF_TRANSMIT;
+            bxdfFlags = bxdfFlags | BXDF_TRANSMIT;
         }
+        bxdfFlags = (abs(refractiveIndex - 1.0) < 1e-4) ? (bxdfFlags | BXDF_CLEAR) : bxdfFlags;
+        return bxdfFlags;
     }
     return bxdfFlags;
 }
@@ -1530,35 +1549,38 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in m
     // Rendering Equation Intergral:
     // Out-Radiance = Integral Of [BXDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
     vec4 eval = vec4(0.0);
-    vec4 reflectance = SpectralPowerDistribution(l, mat.reflection.x, mat.reflection.y, int(mat.reflection.z));
-    if (bxdfFlags == BXDF_DIFFUSE) {
+    vec4 reflectance = mat.spectrum.w * SpectralPowerDistribution(l, mat.spectrum.x, mat.spectrum.y, int(mat.spectrum.z));
+    if (bool(bxdfFlags & BXDF_DIFFUSE)) {
         // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
         // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
         // The Out-Radiance / In-Radiance Should be Reflectance
         eval = reflectance * INVPI;
     }
-    if (bxdfFlags == BXDF_SPECULAR) {
+    if (bool(bxdfFlags & BXDF_SPECULAR)) {
         if (mat.roughness < 1e-3) {
             // The Out-Radiance At w_r Is In-Radiance Everywhere Else, It Is Zero.
             // The BRDF Is R * delta(w_o - w_r) / |cos(theta_o)|, w_r Is The Reflected Direction Of w_i
             // There is 1.0 / |cos(theta_o)| Because In The Rendering Equation Intergral, There Is |cos(theta_o)| To Multiply
             // It's Present In The Integral By Lambert's Law.
             // The Delta Function Cancels With The BRDF PDF, So We Don't Need To Include It
-            eval = reflectance / abs(dot(outDir, normal));
+            eval = vec4(1.0) / abs(dot(outDir, normal));
         } else {
             float alpha2 = mat.roughness * mat.roughness;
             // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
             vec3 microfacetNormal = normalize(-inDir + outDir);
             // Cook-Torrance GGX BRDF
-            eval = reflectance * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) / (4.0 * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
+            eval = vec4(1.0) * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) / (4.0 * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
             // Since We Are Doing VNDF Sampling, There Are No Backfacing Microfacet Normals,
             // For Both Incident And Outgoing Directions, Hence We Don't Have To Check It.
         }
     }
-    if (bxdfFlags == BXDF_TRANSMIT) {
+    if (bool(bxdfFlags & BXDF_METALLIC)) {
+        eval *= reflectance;
+    }
+    if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
         // Because The Total Solid Angle The Light Covers Gets Compressed To A Smaller Region That Is Within The Critial Angle
-        if ((mat.roughness < 1e-3) || (abs(refractiveIndex - 1.0) < 1e-4)) {
+        if ((mat.roughness < 1e-3) || ((bxdfFlags & BXDF_CLEAR) == BXDF_CLEAR)) {
             // The BTDF is (n_t / n_i)^2 * delta(w_o - w_t) / |cos(theta_o)|, w_t Is The Transmitted Direction Of w_i
             // The Delta Function Cancels With The BTDF PDF, So We Don't Need To Include It
             eval = reflectance / abs(dot(outDir, normal));
@@ -1586,10 +1608,10 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in m
 vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed) {
     // Sample Directions Of BXDF
     vec3 outDir = inDir;
-    if (bxdfFlags == BXDF_DIFFUSE) {
+    if (bool(bxdfFlags & BXDF_DIFFUSE)) {
         outDir = SampleCosineDirectionHemisphere(normal, seed);
     }
-    if (bxdfFlags == BXDF_SPECULAR) {
+    if (bool(bxdfFlags & BXDF_SPECULAR)) {
         if (mat.roughness < 1e-3) {
             // Since BRDF Is Non-Zero Only When Outgoing Direction Is Reflect(),
             // We Sample It Only In That Direction
@@ -1600,8 +1622,8 @@ vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refract
             outDir = Reflect(inDir, microfacetNormal);
         }
     }
-    if (bxdfFlags == BXDF_TRANSMIT) {
-        if ((mat.roughness < 1e-3) || (abs(refractiveIndex - 1.0) < 1e-4)) {
+    if (bool(bxdfFlags & BXDF_TRANSMIT)) {
+        if ((mat.roughness < 1e-3) || bool(bxdfFlags & BXDF_CLEAR)) {
             // Since BTDF Is Non-Zero Only When Outgoing Direction Is Refract(),
             // We Sample It Only In That Direction
             outDir = Refract(inDir, normal, refractiveIndex);
@@ -1617,10 +1639,10 @@ vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refract
 float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
     // PDF For Sampling Directions Of BXDF
     float pdf = 1.0;
-    if (bxdfFlags == BXDF_DIFFUSE) {
+    if (bool(bxdfFlags & BXDF_DIFFUSE)) {
         pdf = CosineDirectionPDF(dot(outDir, normal));
     }
-    if (bxdfFlags == BXDF_SPECULAR) {
+    if (bool(bxdfFlags & BXDF_SPECULAR)) {
         if (mat.roughness < 1e-3) {
             // We Are Only Sampling Direction Along The Reflected Direction
             // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
@@ -1633,8 +1655,8 @@ float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in
             pdf = Dw(inDir, normal, microfacetNormal, alpha2) / (4.0 * abs(dot(inDir, microfacetNormal)));
         }
     }
-    if (bxdfFlags == BXDF_TRANSMIT) {
-        if ((mat.roughness < 1e-3) || (abs(refractiveIndex - 1.0) < 1e-4)) {
+    if (bool(bxdfFlags & BXDF_TRANSMIT)) {
+        if ((mat.roughness < 1e-3) || ((bxdfFlags & BXDF_CLEAR) == BXDF_CLEAR)) {
             // We Are Only Sampling Direction Along The Refractede Direction
             // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
             // Which Gets Canceled With The BTDF
@@ -1669,7 +1691,7 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
     float lightIDOut = -1.0;
     int lightObjectID = 0;
     float lightpdf = 0.0;
-    if (((bxdfFlags == BXDF_SPECULAR) && (mat.roughness < 1e-3)) || (bxdfFlags == BXDF_TRANSMIT)) {
+    if ((bool(bxdfFlags & BXDF_SPECULAR) && (mat.roughness < 1e-3)) || bool(bxdfFlags & BXDF_TRANSMIT)) {
         // Then lightpdf Has To Be 0, So No Need To Evaluate Anything Related To Light Source Sampling
         MISBXDFWeight = MISPowerHeuristicsBeta2(BXDFpdf, 0.0);
         return vec4(0.0);
@@ -1734,7 +1756,7 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
     GetLightMix(lt, lightID);
     float refractiveIndex = GetRefractiveIndex(isOutside, mat.refractiveIndex, objectStack, objectStackSize);
     uint bxdfFlags = GetBXDFFlags(dot(inRay.dir, normal), mat, refractiveIndex, seed);
-    if (bxdfFlags == BXDF_TRANSMIT) {
+    if ((bxdfFlags & BXDF_TRANSMIT) == BXDF_TRANSMIT) {
         UpdateObjectStack(isOutside, objectID, materialID, objectStack, objectStackSize);
     }
     Ray outRay = inRay;

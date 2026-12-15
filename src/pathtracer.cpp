@@ -162,10 +162,10 @@ struct sdf {
 };
 
 struct material {
-	float reflection[3];
+	float spectrum[4];
 	float roughness;
 	float refractiveIndex;
-	float transmittance;
+	int type;
 };
 
 struct light {
@@ -2857,12 +2857,21 @@ private:
 
 		materials.resize(scene["material"].size());
 		for (size_t i = 0; i < materials.size(); i++) {
-			materials[i].reflection[0] = scene["material"][i]["reflection"]["peakWavelength"];
-			materials[i].reflection[1] = scene["material"][i]["reflection"]["sigma"];
-			materials[i].reflection[2] = (float)scene["material"][i]["reflection"]["isInvert"];
+			materials[i].spectrum[0] = scene["material"][i]["spectrum"]["peakWavelength"];
+			materials[i].spectrum[1] = scene["material"][i]["spectrum"]["sigma"];
+			materials[i].spectrum[2] = (float)scene["material"][i]["spectrum"]["isInvert"];
+			materials[i].spectrum[3] = scene["material"][i]["spectrum"]["intensity"];
 			materials[i].roughness = scene["material"][i]["roughness"];
 			materials[i].refractiveIndex = scene["material"][i]["refractiveIndex"];
-			materials[i].transmittance = scene["material"][i]["transmittance"];
+			if (scene["material"][i]["type"] == "diffuse") {
+			    materials[i].type = 1;
+			}
+			if (scene["material"][i]["type"] == "metallic") {
+			    materials[i].type = 2;
+			}
+			if (scene["material"][i]["type"] == "dielectric") {
+			    materials[i].type = 3;
+			}
 		}
 
 		lights.resize(scene["light"].size());
@@ -2996,12 +3005,21 @@ private:
 		}
 
 		for (size_t i = 0; i < materials.size(); i++) {
-			scene["material"][i]["reflection"]["peakWavelength"] = RoundDecimal((double)materials[i].reflection[0], 1e5);
-			scene["material"][i]["reflection"]["sigma"] = RoundDecimal((double)materials[i].reflection[1], 1e5);
-			scene["material"][i]["reflection"]["isInvert"] = (bool)materials[i].reflection[2];
+			scene["material"][i]["spectrum"]["peakWavelength"] = RoundDecimal((double)materials[i].spectrum[0], 1e5);
+			scene["material"][i]["spectrum"]["sigma"] = RoundDecimal((double)materials[i].spectrum[1], 1e5);
+			scene["material"][i]["spectrum"]["isInvert"] = (bool)materials[i].spectrum[2];
+			scene["material"][i]["spectrum"]["intensity"] = RoundDecimal((double)materials[i].spectrum[3], 1e5);
 			scene["material"][i]["roughness"] = RoundDecimal((double)materials[i].roughness, 1e5);
 			scene["material"][i]["refractiveIndex"] = RoundDecimal((double)materials[i].refractiveIndex, 1e5);
-			scene["material"][i]["transmittance"] = RoundDecimal((double)materials[i].transmittance, 1e5);
+			if (materials[i].type == 1) {
+			    scene["material"][i]["type"] = "diffuse";
+			}
+			if (materials[i].type == 2) {
+			    scene["material"][i]["type"] = "metallic";
+			}
+			if (materials[i].type == 3) {
+			    scene["material"][i]["type"] = "dielectric";
+			}
 		}
 
 		for (size_t i = 0; i < lights.size(); i++) {
@@ -3098,7 +3116,7 @@ float sdfmaterial(in vec3 p)
     return 0.0;
 })"
 		};
-		static material newMaterial = { { 550.0f, 100.0f, 0 }, 1.0f, 1.0f, 0.0f };
+		static material newMaterial = { { 550.0f, 100.0f, 0, 1.0f }, 1.0f, 1.0f, 1 };
 		static light newLight = { { 5500.0f, 1.0f } };
 
 		static std::vector<float> spectrumGraph{};
@@ -3448,26 +3466,40 @@ float sdfmaterial(in vec3 p)
 				if (IsInRange(materialSelection, 0, numMaterials - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Material %i", materialSelection + 1);
 					ImGui::PushID("Materials");
-					ImGui::Text("Reflection");
+					ImGui::Text("Spectrum");
 					spectrumGraph.clear();
 					for (int i = 1; i < 101; i++) {
 						float x = 0.01f * float(i) * 330.0f + 390.0f;
-						spectrumGraph.push_back(SpectralPowerDistribution(x, materials[materialSelection].reflection[0],
-						materials[materialSelection].reflection[1], materials[materialSelection].reflection[2]));
+						spectrumGraph.push_back(materials[materialSelection].spectrum[3] * SpectralPowerDistribution(x,
+						materials[materialSelection].spectrum[0], materials[materialSelection].spectrum[1], materials[materialSelection].spectrum[2]));
 					}
 
 					ImGui::PlotLines("", spectrumGraph.data(), (int)spectrumGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303 * scale, 100 * scale));
-					isUpdateUBO |= ImGui::DragFloat("Peak Lambda", &materials[materialSelection].reflection[0], 1.0f, 0.0f, 1200.0f);
-					isUpdateUBO |= ImGui::DragFloat("Sigma", &materials[materialSelection].reflection[1], 0.5f, 0.0f, 100.0f);
+					isUpdateUBO |= ImGui::DragFloat("Peak Lambda", &materials[materialSelection].spectrum[0], 1.0f, 0.0f, 1200.0f);
+					isUpdateUBO |= ImGui::DragFloat("Sigma", &materials[materialSelection].spectrum[1], 0.5f, 0.0f, 100.0f);
 					bool isInvertBool;
-					isInvertBool = (bool)materials[materialSelection].reflection[2];
+					isInvertBool = (bool)materials[materialSelection].spectrum[2];
 					isUpdateUBO |= ImGui::Checkbox("Invert", &isInvertBool);
-					materials[materialSelection].reflection[2] = (float)isInvertBool;
+					materials[materialSelection].spectrum[2] = (float)isInvertBool;
+					isUpdateUBO |= ImGui::DragFloat("Intensity", &materials[materialSelection].spectrum[3], 0.05f, 0.0f, 1.0f);
 
 					ImGui::Text("Other Properties");
 					isUpdateUBO |= ImGui::DragFloat("Roughness", &materials[materialSelection].roughness, 0.005f, 0.0f, 1.0f, "%.3f");
 					isUpdateUBO |= ImGui::DragFloat("Refractive Index", &materials[materialSelection].refractiveIndex, 0.01f, 1.0f, 3.0f, "%.2f");
-					isUpdateUBO |= ImGui::DragFloat("Transmittance", &materials[materialSelection].transmittance, 0.005f, 0.0f, 1.0f, "%.3f");
+					std::string label;
+					label = "NULL";
+					switch(materials[materialSelection].type) {
+					    case 1:
+							label = "diffuse";
+							break;
+						case 2:
+						    label = "metallic";
+							break;
+						case 3:
+						    label = "dielectric";
+							break;
+					}
+					isUpdateUBO |= ImGui::SliderInt("Type", &materials[materialSelection].type, 1, 3, label.data());
 					ImGui::PopID();
 				}
 				ImGui::Separator();
@@ -4046,12 +4078,13 @@ float sdfmaterial(in vec3 p)
 			}
 
 			for (int i = 0; i < materials.size(); i++) {
-				materialsArray.push_back(materials[i].reflection[0]);
-				materialsArray.push_back(materials[i].reflection[1]);
-				materialsArray.push_back(materials[i].reflection[2]);
+				materialsArray.push_back(materials[i].spectrum[0]);
+				materialsArray.push_back(materials[i].spectrum[1]);
+				materialsArray.push_back(materials[i].spectrum[2]);
+				materialsArray.push_back(materials[i].spectrum[3]);
 				materialsArray.push_back(materials[i].roughness);
 				materialsArray.push_back(materials[i].refractiveIndex);
-				materialsArray.push_back(materials[i].transmittance);
+				materialsArray.push_back((float)materials[i].type);
 			}
 
 			for (int i = 0; i < MAX_MATERIALS_SIZE; i++) {
