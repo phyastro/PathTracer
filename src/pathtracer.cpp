@@ -35,13 +35,13 @@ const unsigned int SHADER_LOCAL_GROUP_SIZE_Y = 16;
 const int MAX_FRAMES_IN_FLIGHT = 1;
 const bool OFFSCREENRENDER = false;
 const float MINFRAMETIME = 0.0f;
-const int TONEMAP = 3; // 0 - None,  1 - Reinhard, 2 - ACES Film, 3 - DEUCES
+const int TONEMAP = 3; // 0 - None,  1 - Reinhard, 2 - ACES Film, 3 - ACES Fitted, 4 - DEUCES, 5 - Naka Rushton
 
 //#define DEBUGMODE
 //#define LAUNCHFROMEXECUTABLES
 #define MAX_OBJECTS_SIZE 1024
 #define MAX_SDFS_SIZE 768
-#define MAX_MATERIALS_SIZE 783
+#define MAX_MATERIALS_SIZE 782
 #define MAX_LIGHTS_SIZE 128
 #define MAX_LIGHTIDS_SIZE 64
 
@@ -232,6 +232,14 @@ const std::vector<const char*> instanceExtensions = {};
 const std::vector<const char*> deviceExtensions = {
 	VK_KHR_SWAPCHAIN_EXTENSION_NAME,
 	VK_KHR_UNIFORM_BUFFER_STANDARD_LAYOUT_EXTENSION_NAME
+};
+
+const std::vector<const char*> deviceTypes = {
+    "VK_PHYSICAL_DEVICE_TYPE_OTHER",
+    "VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU",
+    "VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
+    "VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU",
+    "VK_PHYSICAL_DEVICE_TYPE_CPU"
 };
 
 const std::vector<colorFormatName> colorFormats = {
@@ -1568,6 +1576,16 @@ private:
 			score = 1000;
 		}
 
+		std::cout << "\t" << deviceProperties.deviceName << ":" << std::endl;
+		std::cout << "\t\t" << "Type: " << deviceTypes.at(deviceProperties.deviceType) << std::endl;
+		std::cout << "\t\t" << "maxPushConstantsSize: " << deviceProperties.limits.maxPushConstantsSize << std::endl;
+		std::cout << "\t\t" << "maxUniformBufferRange: " << deviceProperties.limits.maxUniformBufferRange << std::endl;
+		std::cout << "\t\t" << "maxStorageBufferRange: " << deviceProperties.limits.maxStorageBufferRange << std::endl;
+		std::cout << "\t\t" << "maxMemoryAllocationCount: " << deviceProperties.limits.maxMemoryAllocationCount << std::endl;
+		std::cout << "\t\t" << "maxFramebufferSize: " << "(" << deviceProperties.limits.maxFramebufferHeight << ", " <<
+		deviceProperties.limits.maxFramebufferWidth << ", " << deviceProperties.limits.maxFramebufferLayers << ")" << std::endl;
+		std::cout << "\t\t" << "maxComputeSharedMemorySize: " << deviceProperties.limits.maxComputeSharedMemorySize << std::endl;
+
 		if (!IsDeviceSuitable(device)) {
 			return 0;
 		}
@@ -1587,11 +1605,12 @@ private:
 
 		std::multimap<int, VkPhysicalDevice> deviceScores;
 		for (const VkPhysicalDevice &device : devices) {
+		    std::cout << "Available Physical Devices:" << std::endl;
 			int score = RateDeviceSuitability(device);
 			deviceScores.insert(std::make_pair(score, device));
 		}
 
-		if (deviceScores.rbegin()->first > 0) {
+		if (!deviceScores.empty() && (deviceScores.rbegin()->first > 0)) {
 			physicalDevice = deviceScores.rbegin()->second;
 		} else {
 			throw std::runtime_error("Failed To Find A Suitable GPU!");
@@ -2857,10 +2876,10 @@ private:
 
 		materials.resize(scene["material"].size());
 		for (size_t i = 0; i < materials.size(); i++) {
-			materials[i].spectrum[0] = scene["material"][i]["spectrum"]["peakWavelength"];
-			materials[i].spectrum[1] = scene["material"][i]["spectrum"]["sigma"];
-			materials[i].spectrum[2] = (float)scene["material"][i]["spectrum"]["isInvert"];
-			materials[i].spectrum[3] = scene["material"][i]["spectrum"]["intensity"];
+		    materials[i].spectrum[0] = (float)scene["material"][i]["spectrum"]["isInvert"];
+			materials[i].spectrum[1] = scene["material"][i]["spectrum"]["peakWavelength"];
+			materials[i].spectrum[2] = scene["material"][i]["spectrum"]["sigma"];
+			materials[i].spectrum[3] = scene["material"][i]["spectrum"]["magnitude"];
 			materials[i].roughness = scene["material"][i]["roughness"];
 			materials[i].refractiveIndex = scene["material"][i]["refractiveIndex"];
 			if (scene["material"][i]["type"] == "diffuse") {
@@ -3005,10 +3024,10 @@ private:
 		}
 
 		for (size_t i = 0; i < materials.size(); i++) {
-			scene["material"][i]["spectrum"]["peakWavelength"] = RoundDecimal((double)materials[i].spectrum[0], 1e5);
-			scene["material"][i]["spectrum"]["sigma"] = RoundDecimal((double)materials[i].spectrum[1], 1e5);
-			scene["material"][i]["spectrum"]["isInvert"] = (bool)materials[i].spectrum[2];
-			scene["material"][i]["spectrum"]["intensity"] = RoundDecimal((double)materials[i].spectrum[3], 1e5);
+		    scene["material"][i]["spectrum"]["isInvert"] = (bool)materials[i].spectrum[0];
+			scene["material"][i]["spectrum"]["peakWavelength"] = RoundDecimal((double)materials[i].spectrum[1], 1e5);
+			scene["material"][i]["spectrum"]["sigma"] = RoundDecimal((double)materials[i].spectrum[2], 1e5);
+			scene["material"][i]["spectrum"]["magnitude"] = RoundDecimal((double)materials[i].spectrum[3], 1e5);
 			scene["material"][i]["roughness"] = RoundDecimal((double)materials[i].roughness, 1e5);
 			scene["material"][i]["refractiveIndex"] = RoundDecimal((double)materials[i].refractiveIndex, 1e5);
 			if (materials[i].type == 1) {
@@ -3259,6 +3278,7 @@ float sdfmaterial(in vec3 p)
 			int numLights = (int)lights.size();
 
 			if (ImGui::CollapsingHeader("Objects")) {
+			    ImGui::PushID("Objects");
 				int numSpheres = (int)spheres.size();
 				int numPlanes = (int)planes.size();
 				int numBoxes = (int)boxes.size();
@@ -3414,10 +3434,12 @@ float sdfmaterial(in vec3 p)
 
 					isUpdateUBO = true;
 				}
+				ImGui::PopID();
 			}
 			ImGui::Separator();
 
 			if (ImGui::CollapsingHeader("SDFs")) {
+			    ImGui::PushID("SDFs");
 				int numSDFs = (int)sdfs.size();
 
 				int id = sdfSelection;
@@ -3459,6 +3481,7 @@ float sdfmaterial(in vec3 p)
 					isUpdateUBO = true;
 					isRecompile = true;
 				}
+				ImGui::PopID();
 			}
 			ImGui::Separator();
 
@@ -3466,24 +3489,29 @@ float sdfmaterial(in vec3 p)
 				if (IsInRange(materialSelection, 0, numMaterials - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Material %i", materialSelection + 1);
 					ImGui::PushID("Materials");
-					ImGui::Text("Spectrum");
+					if (materials[materialSelection].type != 3) {
+					    ImGui::Text("Reflectance");
+					} else {
+					    ImGui::Text("Absorption Coefficient");
+					}
+
 					spectrumGraph.clear();
 					for (int i = 1; i < 101; i++) {
 						float x = 0.01f * float(i) * 330.0f + 390.0f;
 						spectrumGraph.push_back(materials[materialSelection].spectrum[3] * SpectralPowerDistribution(x,
-						materials[materialSelection].spectrum[0], materials[materialSelection].spectrum[1], materials[materialSelection].spectrum[2]));
+						materials[materialSelection].spectrum[1], materials[materialSelection].spectrum[2], materials[materialSelection].spectrum[0]));
 					}
-
 					ImGui::PlotLines("", spectrumGraph.data(), (int)spectrumGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303 * scale, 100 * scale));
-					isUpdateUBO |= ImGui::DragFloat("Peak Lambda", &materials[materialSelection].spectrum[0], 1.0f, 0.0f, 1200.0f);
-					isUpdateUBO |= ImGui::DragFloat("Sigma", &materials[materialSelection].spectrum[1], 0.5f, 0.0f, 100.0f);
 					bool isInvertBool;
-					isInvertBool = (bool)materials[materialSelection].spectrum[2];
+					isInvertBool = (bool)materials[materialSelection].spectrum[0];
 					isUpdateUBO |= ImGui::Checkbox("Invert", &isInvertBool);
-					materials[materialSelection].spectrum[2] = (float)isInvertBool;
-					isUpdateUBO |= ImGui::DragFloat("Intensity", &materials[materialSelection].spectrum[3], 0.05f, 0.0f, 1.0f);
-
-					ImGui::Text("Other Properties");
+					materials[materialSelection].spectrum[0] = (float)isInvertBool;
+					isUpdateUBO |= ImGui::DragFloat("Peak Lambda", &materials[materialSelection].spectrum[1], 1.0f, 0.0f, 1200.0f);
+					isUpdateUBO |= ImGui::DragFloat("Sigma", &materials[materialSelection].spectrum[2], 0.5f, 0.0f, 100.0f);
+					isUpdateUBO |= ImGui::DragFloat("Magnitude", &materials[materialSelection].spectrum[3], 0.01f, 0.0f, 1.0f);
+					if ((materials[materialSelection].type != 3) && (materials[materialSelection].spectrum[3] > 1.0f)) {
+					    materials[materialSelection].spectrum[3] = 1.0f;
+					}
 					isUpdateUBO |= ImGui::DragFloat("Roughness", &materials[materialSelection].roughness, 0.005f, 0.0f, 1.0f, "%.3f");
 					isUpdateUBO |= ImGui::DragFloat("Refractive Index", &materials[materialSelection].refractiveIndex, 0.01f, 1.0f, 3.0f, "%.2f");
 					std::string label;

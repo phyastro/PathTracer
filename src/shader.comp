@@ -8,10 +8,11 @@ precision highp float;
 #define MAXDIST 1e5
 #define PI 3.141592653589792623810034526344
 #define INVPI 0.31830988618379073381
-#define ONEBYTHREE 0.3333333
+#define ONEBYTHREE 0.333333333
+#define TWOBYTHREE 0.666666666
 #define MAX_OBJECTS_SIZE 1024
 #define MAX_SDFS_SIZE 768
-#define MAX_MATERIALS_SIZE 783
+#define MAX_MATERIALS_SIZE 782
 #define MAX_LIGHTS_SIZE 128
 #define MAX_LIGHTIDS_SIZE 64
 #define OBJECT_STACK_SIZE 8
@@ -1390,6 +1391,42 @@ vec4 Emit(in vec4 l, in light lt) {
     return lightEmission;
 }
 
+float iE_Fu(in float A_F, in float B_F, in float icos) {
+    // Gives The Complement Of Directional Albedo Of Fujii Oren-Nayer BRDF
+    // This Is An Approximate Version
+    float g_1 = 0.0571085289;
+    float g_2 = 0.491881867;
+    float g_3 = -0.332181442;
+    float g_4 = 0.0714429953;
+    return 1.0 - fma(B_F, icos * fma(icos, fma(icos, fma(icos, g_4, g_3), g_2), g_1), A_F);
+}
+
+// Energy Preserving Oren-Nayer - EON Diffuse BRDF
+// https://arxiv.org/pdf/2410.18026v1
+vec4 OrenNayer(in vec4 spectra, in vec3 inDir, in vec3 outDir, in vec3 normal, in float roughness) {
+    // Multi-Scattering Term Is Negligible When Roughness -> 0
+    // Don't Include Multi-Scattering Term For Roughness -> 0, Because Of Emerging 0 / 0 Form
+    // When Roughness -> 0, Oren-Nayer Model Becomes Lambertian Model
+    // Single-Scattering Term Is By Fujii Oren-Nayer - FON Diffuse BRDF
+    // https://mimosa-pudica.net/improved-oren-nayar.html
+    float A_F = 1.0 / fma(roughness, fma(-TWOBYTHREE, INVPI, 0.5), 1.0);
+    float B_F = roughness * A_F;
+    float invE_F_avg = 1.0 - fma(TWOBYTHREE * B_F, fma(-2.8, INVPI, 1.0), A_F);
+    float costhetai = dot(-inDir, normal);
+    float costhetao = dot(outDir, normal);
+    float s = fma(-costhetai, costhetao, dot(-inDir, outDir));
+    float invt_F = (s > 0) ? (1.0 / max(costhetai, costhetao)) : 1.0;
+    vec4 f_F = spectra * (INVPI * fma(B_F, s * invt_F, A_F));
+    // https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_slides_v2.pdf
+    // Multi-Scattering Energy Is Accounted For By Constructing Another BRDF Distribution (Any Distribution Works With This Method!)
+    // Normalizing Such That Directional Albedo Of Multi-Scattering Must Be Complement Of Directional Albedo Of Single-Scattering
+    // E_ss(w_o) + E_ms(w_o) = 1, Given That No Absorbtion Takes Place
+    vec4 f_F_ms = spectra * spectra * INVPI;
+    f_F_ms *= (1.0 - invE_F_avg) / (1.0 - spectra * invE_F_avg);
+    f_F_ms *= iE_Fu(A_F, B_F, 1.0 - costhetai) * iE_Fu(A_F, B_F, 1.0 - costhetao) / invE_F_avg;
+    return f_F + f_F_ms;
+}
+
 float RefractiveIndexWavelength(in float l, in float n, in float l_n, in float s) {
     // My Own Function For Refractive Index
     // Function Is Based On Observation How Graph Of Mathematrical Functions Look Like
@@ -1543,18 +1580,24 @@ uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inou
     return bxdfFlags;
 }
 
-vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
+vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in float hitdist, in vec3 normal, in int isOutside, in material mat, in float refractiveIndex, in uint bxdfFlags) {
     // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
     // Compute Radiance Along Outgoing Direction w.r.t Incoming Irradiance
     // Rendering Equation Intergral:
     // Out-Radiance = Integral Of [BXDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
     vec4 eval = vec4(0.0);
-    vec4 reflectance = mat.spectrum.w * SpectralPowerDistribution(l, mat.spectrum.x, mat.spectrum.y, int(mat.spectrum.z));
+    vec4 spectra = mat.spectrum.w * SpectralPowerDistribution(l, mat.spectrum.y, mat.spectrum.z, int(mat.spectrum.x));
     if (bool(bxdfFlags & BXDF_DIFFUSE)) {
-        // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
-        // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
-        // The Out-Radiance / In-Radiance Should be Reflectance
-        eval = reflectance * INVPI;
+        // spectra Is Assumed To Be The Reflectance Of Single-Scattering BRDF
+        if (mat.roughness < 1e-3) {
+            // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
+            // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
+            // The Out-Radiance / In-Radiance Should be Reflectance
+            eval = spectra * INVPI;
+        } else {
+            // Oren-Nayer Diffuse BRDF, Imitates The Behaviour Of Real World Surfaces
+            eval = OrenNayer(spectra, inDir, outDir, normal, mat.roughness);
+        }
     }
     if (bool(bxdfFlags & BXDF_SPECULAR)) {
         if (mat.roughness < 1e-3) {
@@ -1575,7 +1618,8 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in m
         }
     }
     if (bool(bxdfFlags & BXDF_METALLIC)) {
-        eval *= reflectance;
+        // Absorption Of Wavelengths From The Metal
+        eval *= spectra;
     }
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
@@ -1583,7 +1627,7 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in m
         if ((mat.roughness < 1e-3) || ((bxdfFlags & BXDF_CLEAR) == BXDF_CLEAR)) {
             // The BTDF is (n_t / n_i)^2 * delta(w_o - w_t) / |cos(theta_o)|, w_t Is The Transmitted Direction Of w_i
             // The Delta Function Cancels With The BTDF PDF, So We Don't Need To Include It
-            eval = reflectance / abs(dot(outDir, normal));
+            eval = vec4(1.0) / abs(dot(outDir, normal));
             eval *= refractiveIndex * refractiveIndex;
         } else {
             float alpha2 = mat.roughness * mat.roughness;
@@ -1596,10 +1640,15 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in vec3 normal, in m
             }
             // Cook-Torrance GGX BTDF
             float denom = dot(outDir, microfacetNormal) - refractiveIndex * dot(inDir, microfacetNormal);
-            eval = reflectance * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) * abs(dot(inDir, microfacetNormal)) * abs(dot(outDir, microfacetNormal)) / (denom * denom * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
+            eval = vec4(1.0) * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) * abs(dot(inDir, microfacetNormal)) * abs(dot(outDir, microfacetNormal)) / (denom * denom * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
             eval *= refractiveIndex * refractiveIndex;
             // Since We Are Doing VNDF Sampling, There Are No Backfacing Microfacet Normals,
             // For Both Incident And Outgoing Directions, Hence We Don't Have To Check It.
+        }
+        if (isOutside == -1) {
+            // Beer-Lambert Law
+            // Assumes Constant Optical Density Throughout The Medium
+            eval *= exp(-spectra * hitdist);
         }
     }
     return eval;
@@ -1683,7 +1732,7 @@ float MISPowerHeuristicsBeta2(in float pdf1, in float pdf2) {
     return pdf1 * pdf1 / (pdf1 * pdf1 + pdf2 * pdf2);
 }
 
-vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outRay, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed, in float BXDFpdf, inout float MISBXDFWeight) {
+vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outRay, in float hitdist, in vec3 normal, in int isOutside, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed, in float BXDFpdf, inout float MISBXDFWeight) {
     // Light Source Sampling Method
     // Samples The Rays Towards The Light Source
     float boundingRadius = 0.0;
@@ -1722,7 +1771,7 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
                     light lt;
                     GetLightMix(lt, lightIDOut);
                     // For Every Bounce Of The Ray, We Need To Evaluate BXDF
-                    rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * costheta / lightpdf;
+                    rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags) * costheta / lightpdf;
                     return Emit(l, lt) * rayradiance * (1.0 - MISBXDFWeight);
                 }
             } else {
@@ -1756,7 +1805,7 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
     GetLightMix(lt, lightID);
     float refractiveIndex = GetRefractiveIndex(isOutside, mat.refractiveIndex, objectStack, objectStackSize);
     uint bxdfFlags = GetBXDFFlags(dot(inRay.dir, normal), mat, refractiveIndex, seed);
-    if ((bxdfFlags & BXDF_TRANSMIT) == BXDF_TRANSMIT) {
+    if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         UpdateObjectStack(isOutside, objectID, materialID, objectStack, objectStackSize);
     }
     Ray outRay = inRay;
@@ -1774,10 +1823,10 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
         float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags);
         // Sample The Light Source Every Bounce
         // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BXDF Sampling
-        radiance = SampleLightSource(l, rayradiance, inRay, outRay, normal, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
+        radiance = SampleLightSource(l, rayradiance, inRay, outRay, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
         // Evaluate The BXDF
         float costheta = dot(outRay.dir, normal);
-        rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags) * abs(costheta) / BXDFpdf;
+        rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags) * abs(costheta) / BXDFpdf;
         // Russian Roulette
         // Probability Of The Ray Can Be Anything From 0 To 1
         float rayProbability = clamp(max(rayradiance.x, max(rayradiance.y, max(rayradiance.z, rayradiance.w))), 0.0, 0.99);
