@@ -1492,35 +1492,34 @@ float FresnelDielectricReflectance(in float cosi, in float eta) {
 
 // For Everything About Microfacet Theory, BRDF:
 // https://www.pbr-book.org/4ed/Reflection_Models/Roughness_Using_Microfacet_Theory
-float D(in float cosThetam, in float alpha2) {
+float D(in float costhetam, in float alpha2) {
     // Trowbridge-Reitz Distribution Function Of Microfacet Normals
     // The Surface Is Assumed To Be Made Up of Tiny Ellipsoids Because Ellipsoid Can Take Many Shapes On Scaling,
     // Whose Normals Have Following Distribution Function (Analytical Solution)
     // The Ellipsoid Is Scaled Along The Axes, By 1/alpha_x And 1/alpha_y
-    float denom = 1.0 + ((alpha2 - 1.0) * cosThetam * cosThetam);
+    float denom = fma(alpha2 - 1.0, costhetam * costhetam, 1.0);
     return alpha2 / (PI * denom * denom);
 }
 
-float Lambda(in vec3 dir, in vec3 normal, in float alpha2) {
+float Lambda(in float costheta, in float alpha2) {
     // Trowbridge-Reitz Distribution (GGX Distribution) Lambda Function
-    float cosTheta = dot(dir, normal);
-    float tanTheta2 = (1.0 / (cosTheta * cosTheta)) - 1.0;
-    return 0.5 * (sqrt(1.0 + alpha2 * tanTheta2) - 1.0);
+    float tantheta2 = (1.0 / (costheta * costheta)) - 1.0;
+    return 0.5 * (sqrt(1.0 + alpha2 * tantheta2) - 1.0);
 }
 
-float G1(in vec3 dir, in vec3 normal, in float alpha2) {
+float G1(in float costheta, in float alpha2) {
     // Fraction Of Microfacets That Are Visible In The View Direction
-    return 1.0 / (1.0 + Lambda(dir, normal, alpha2));
+    return 1.0 / (1.0 + Lambda(costheta, alpha2));
 }
 
-float G(in vec3 inDir, in vec3 outDir, in vec3 normal, in float alpha2) {
+float G(in float costhetai, in float costhetao, in float alpha2) {
     // Masking-Shadowing Function
-    return 1.0 / (1.0 + Lambda(inDir, normal, alpha2) + Lambda(outDir, normal, alpha2));
+    return 1.0 / (1.0 + Lambda(costhetai, alpha2) + Lambda(costhetao, alpha2));
 }
 
-float Dw(in vec3 inDir, in vec3 normal, in vec3 microfacetNormal, in float alpha2) {
+float Dw(in float costhetaw, in float costhetamw, in float costheta, in float alpha2) {
     // Trowbridge-Reitz Distribution Function Of Visible Microfacet Normals
-    return G1(inDir, normal, alpha2) * D(dot(microfacetNormal, normal), alpha2) * abs(dot(inDir, microfacetNormal)) / abs(dot(inDir, normal));
+    return G1(costhetaw, alpha2) * D(costheta, alpha2) * costhetamw / costhetaw;
 }
 
 // This Paper Explains Sampling VNDF Very Well And It Is The Main Source:
@@ -1600,19 +1599,23 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in float hitdist, in
         }
     }
     if (bool(bxdfFlags & BXDF_SPECULAR)) {
+        // Assumes dot(inDir, normal) < 0 and dot(outDir, normal) > 0
         if (mat.roughness < 1e-3) {
             // The Out-Radiance At w_r Is In-Radiance Everywhere Else, It Is Zero.
             // The BRDF Is R * delta(w_o - w_r) / |cos(theta_o)|, w_r Is The Reflected Direction Of w_i
             // There is 1.0 / |cos(theta_o)| Because In The Rendering Equation Intergral, There Is |cos(theta_o)| To Multiply
             // It's Present In The Integral By Lambert's Law.
             // The Delta Function Cancels With The BRDF PDF, So We Don't Need To Include It
-            eval = vec4(1.0) / abs(dot(outDir, normal));
+            eval = vec4(1.0) / dot(outDir, normal);
         } else {
+            eval = vec4(1.0);
             float alpha2 = mat.roughness * mat.roughness;
             // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
             vec3 microfacetNormal = normalize(-inDir + outDir);
+            float costhetai = dot(-inDir, normal);
+            float costhetao = dot(outDir, normal);
             // Cook-Torrance GGX BRDF
-            eval = vec4(1.0) * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) / (4.0 * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
+            eval *= D(dot(microfacetNormal, normal), alpha2) * G(costhetai, costhetao, alpha2) / (4.0 * costhetai * costhetao);
             // Since We Are Doing VNDF Sampling, There Are No Backfacing Microfacet Normals,
             // For Both Incident And Outgoing Directions, Hence We Don't Have To Check It.
         }
@@ -1622,14 +1625,13 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in float hitdist, in
         eval *= spectra;
     }
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
-        // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
-        // Because The Total Solid Angle The Light Covers Gets Compressed To A Smaller Region That Is Within The Critial Angle
+        // Assumes dot(inDir, normal) < 0 and dot(outDir, normal) < 0
         if ((mat.roughness < 1e-3) || ((bxdfFlags & BXDF_CLEAR) == BXDF_CLEAR)) {
             // The BTDF is (n_t / n_i)^2 * delta(w_o - w_t) / |cos(theta_o)|, w_t Is The Transmitted Direction Of w_i
             // The Delta Function Cancels With The BTDF PDF, So We Don't Need To Include It
-            eval = vec4(1.0) / abs(dot(outDir, normal));
-            eval *= refractiveIndex * refractiveIndex;
+            eval = vec4(1.0) / dot(-outDir, normal);
         } else {
+            eval = vec4(1.0);
             float alpha2 = mat.roughness * mat.roughness;
             // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
             vec3 microfacetNormal = inDir - outDir * refractiveIndex;
@@ -1638,13 +1640,21 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in float hitdist, in
             } else {
                 microfacetNormal = normalize(microfacetNormal);
             }
+            microfacetNormal = (dot(microfacetNormal, normal) < 0.0) ? -microfacetNormal : microfacetNormal;
+            // Signs Are Such That The Quantity Is Positive (Equivalent To Taking abs())
+            float costhetai = dot(-inDir, normal);
+            float costhetao = dot(-outDir, normal);
+            float costhetami = dot(-inDir, microfacetNormal);
+            float costhetamo = dot(-outDir, microfacetNormal);
+            float denom = -costhetamo + refractiveIndex * costhetami;
             // Cook-Torrance GGX BTDF
-            float denom = dot(outDir, microfacetNormal) - refractiveIndex * dot(inDir, microfacetNormal);
-            eval = vec4(1.0) * D(dot(microfacetNormal, normal), alpha2) * G(inDir, outDir, normal, alpha2) * abs(dot(inDir, microfacetNormal)) * abs(dot(outDir, microfacetNormal)) / (denom * denom * abs(dot(inDir, normal)) * abs(dot(outDir, normal)));
-            eval *= refractiveIndex * refractiveIndex;
+            eval *= D(dot(microfacetNormal, normal), alpha2) * G(costhetai, costhetao, alpha2) * costhetami * costhetamo / (denom * denom * costhetai * costhetao);
             // Since We Are Doing VNDF Sampling, There Are No Backfacing Microfacet Normals,
             // For Both Incident And Outgoing Directions, Hence We Don't Have To Check It.
         }
+        // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
+        // Because The Total Solid Angle The Light Covers Gets Compressed To A Smaller Region That Is Within The Critial Angle
+        eval *= refractiveIndex * refractiveIndex;
         if (isOutside == -1) {
             // Beer-Lambert Law
             // Assumes Constant Optical Density Throughout The Medium
@@ -1692,6 +1702,7 @@ float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in
         pdf = CosineDirectionPDF(dot(outDir, normal));
     }
     if (bool(bxdfFlags & BXDF_SPECULAR)) {
+        // Assumes dot(inDir, normal) < 0 and dot(outDir, normal) > 0
         if (mat.roughness < 1e-3) {
             // We Are Only Sampling Direction Along The Reflected Direction
             // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
@@ -1701,10 +1712,12 @@ float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in
             float alpha2 = mat.roughness * mat.roughness;
             // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
             vec3 microfacetNormal = normalize(-inDir + outDir);
-            pdf = Dw(inDir, normal, microfacetNormal, alpha2) / (4.0 * abs(dot(inDir, microfacetNormal)));
+            float costhetami = dot(-inDir, microfacetNormal);
+            pdf = Dw(dot(-inDir, normal), costhetami, dot(microfacetNormal, normal), alpha2) / (4.0 * costhetami);
         }
     }
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
+        // Assumes dot(inDir, normal) < 0 and dot(outDir, normal) < 0
         if ((mat.roughness < 1e-3) || ((bxdfFlags & BXDF_CLEAR) == BXDF_CLEAR)) {
             // We Are Only Sampling Direction Along The Refractede Direction
             // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
@@ -1719,8 +1732,12 @@ float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in
             } else {
                 microfacetNormal = normalize(microfacetNormal);
             }
-            float denom = dot(outDir, microfacetNormal) - refractiveIndex * dot(inDir, microfacetNormal);
-            pdf = Dw(inDir, normal, microfacetNormal, alpha2) * abs(dot(inDir, microfacetNormal)) / (denom * denom);
+            microfacetNormal = (dot(microfacetNormal, normal) < 0.0) ? -microfacetNormal : microfacetNormal;
+            // Signs Are Such That The Quantity Is Positive (Equivalent To Taking abs())
+            float costhetami = dot(-inDir, microfacetNormal);
+            float costhetamo = dot(-outDir, microfacetNormal);
+            float denom = -costhetamo + refractiveIndex * costhetami;
+            pdf = Dw(dot(-inDir, normal), costhetami, dot(microfacetNormal, normal), alpha2) * costhetami / (denom * denom);
         }
     }
     return pdf;
@@ -1751,19 +1768,29 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
         // Find The Direction Of Center Of Light Source And Maximum Angle Subtended By The Light Source
         float invLightDistance = 1.0 / length(lightPos - outRay.origin);
         vec3 lightDir = (lightPos - outRay.origin) * invLightDistance;
-        float sinthetaMax = min(boundingRadius * invLightDistance, 1.0);
-        float costhetaMax = sqrt(1.0 - sinthetaMax * sinthetaMax);
-        // Sample Rays In Cosine Distributed Cone
-        outRay.dir = ToWorld(SampleCosineUnitCone(seed, costhetaMax), lightDir);
-        // Light Source Sampling PDF And MIS
-        lightpdf = SampleRandomLightSourcePDF();
-        lightpdf *= CosineUnitConePDF(dot(outRay.dir, lightDir), costhetaMax);
+        float sinthetaMax = boundingRadius * invLightDistance;
+        if (sinthetaMax < 1.0) {
+            // Point Is Outside The Bounding Sphere Of Light Source
+            float costhetaMax = sqrt(1.0 - sinthetaMax * sinthetaMax);
+            // Sample Rays In Cosine Distributed Cone
+            outRay.dir = ToWorld(SampleCosineUnitCone(seed, costhetaMax), lightDir);
+            // Light Source Sampling PDF
+            lightpdf = SampleRandomLightSourcePDF();
+            lightpdf *= CosineUnitConePDF(dot(outRay.dir, lightDir), costhetaMax);
+        } else {
+            // Point Is Inside Bounding Sphere, Do Cosine Hemisphere Sampling
+            outRay.dir = SampleCosineDirectionHemisphere(normal, seed);
+            // Light Source Sampling PDF
+            lightpdf = SampleRandomLightSourcePDF();
+            lightpdf *= INVPI * dot(outRay.dir, normal);
+        }
+        // Multiple Importance Sampling - BRDF And Light Source Sampling
         MISBXDFWeight = MISPowerHeuristicsBeta2(BXDFpdf, lightpdf);
         // We Can Avoid Visibility Test If costheta < 0 And Needed For Evaluating BXDF
         float costheta = dot(outRay.dir, normal);
-        // Russian Roulette
-        float deathProbability = 1.25 * max(MISBXDFWeight - 0.2, 0.0);
         if (costheta >= 0.0) {
+            // Russian Roulette
+            float deathProbability = 1.25 * max(MISBXDFWeight - 0.2, 0.0);
             if (RandomFloatPCG32(seed) > deathProbability) {
                 // Check The Whether The Ray Hits The Light Source
                 bool isVisible = LightSourceVisibilityCheck(outRay, lightObjectID);

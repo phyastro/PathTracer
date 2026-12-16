@@ -1,5 +1,4 @@
 ### TO DO:
-0. Fix Light Source Sampling From Inside Light Source
 1. Add Approximate Multi-Scattering GGX
 2. Add Clearcoat Option
 3. Add Procedural Textures For Analytical Objects Setting And Time Parameter For All Objects For Animation
