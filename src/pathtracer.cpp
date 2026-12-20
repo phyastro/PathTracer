@@ -1267,6 +1267,8 @@ private:
 	uint32_t currentFrame = 0;
 	int windowFrame = 0;
 	int renderFrame = 0;
+	int framesCheckpointPassed = 0;
+	float checkpointUpdateTime = 0.0f;
 	int currentSamples = 0;
 	int res = 1;
 	int workGroupY = -1;
@@ -3153,6 +3155,7 @@ float sdfmaterial(in vec3 p)
 			ImGui::Begin("Scene", NULL, WinFlags);
 			ImGui::SetWindowPos(ImVec2(resolution[0] - ImGui::GetWindowWidth(), 0));
 			ImGui::Text("Frame Time: %0.3f ms (%0.1f FPS)", 1000.0f * frameTime, 1.0f / frameTime);
+			ImGui::Text("Avg Frame Time: %0.3f ms (%d FPS)", 1000.0f * checkpointUpdateTime / framesCheckpointPassed, framesCheckpointPassed);
 			ImGui::PlotLines("", framesGraph.data(), (int)framesGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303 * scale, 100 * scale));
 			ImGui::Text("Render Time: %0.3f ms (%0.1f FPS)", 1000.0f * renderTime, 1.0f / renderTime);
 			ImGui::PlotLines("", rendersGraph.data(), (int)rendersGraph.size(), 0, NULL, 0.0f, 30.0f, ImVec2(303 * scale, 100 * scale));
@@ -4321,6 +4324,8 @@ float sdfmaterial(in vec3 p)
 		double start = glfwGetTime();
 		double end = start;
 		double prevEnd = start;
+		int currentFrame = 0;
+		float currentTime = 0.0f;
 
 		if (OFFSCREENRENDER) {
 			std::cout << "Number Of Samples: ";
@@ -4472,6 +4477,15 @@ float sdfmaterial(in vec3 p)
 			if (!OFFSCREENRENDER) {
 				frameTime = io->DeltaTime;
 				renderTime = (float)(end - prevEnd);
+
+				currentTime += frameTime;
+				currentFrame++;
+				if (currentTime >= 1.0f) {
+                    framesCheckpointPassed = currentFrame;
+                    checkpointUpdateTime = currentTime;
+                    currentFrame = 0;
+                    currentTime = 0.0f;
+                }
 
 				if (framesGraph.size() >= 100) {
 					framesGraph.erase(framesGraph.begin());

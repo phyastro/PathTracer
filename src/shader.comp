@@ -4,6 +4,7 @@
 
 precision highp float;
 
+#define RES 1e-7
 #define MINDIST 1e-4
 #define MAXDIST 1e5
 #define PI 3.141592653589792623810034526344
@@ -145,7 +146,7 @@ struct sdf {
 struct material {
     vec4 spectrum;
     float roughness;
-    float refractiveIndex;
+    vec4 refractiveIndex;
     int type;
 };
 
@@ -328,7 +329,7 @@ void UnpackMaterial(inout material mat, in int index) {
     mat.spectrum.z = materials[index + 2];
     mat.spectrum.w = materials[index + 3];
     mat.roughness = materials[index + 4];
-    mat.refractiveIndex = materials[index + 5];
+    mat.refractiveIndex = vec4(materials[index + 5]);
     mat.type = int(materials[index + 6]);
 }
 
@@ -369,21 +370,21 @@ void GetLightMix(inout light lt, in float lightID) {
     UnpackLight(lt, int(lightID));
 }
 
-float GetRefractiveIndex(in int isOutside, in float matRefractiveIndex, in stack objectStack[OBJECT_STACK_SIZE], in int objectStackSize) {
+vec4 GetRefractiveIndex(in int isOutside, in vec4 matRefractiveIndex, in stack objectStack[OBJECT_STACK_SIZE], in int objectStackSize) {
     // Intersection Of Two Different Refractive Index Refracting Objects Is Not Allowed
     // But Now We Can Put One Refracting Object Inside Another
     // But Note That Camera Inside A Refracting Object Won't Work Out Since We Assume Refractive Index Initially Is 1.0
-    float refractiveIndex = 1.0;
+    vec4 refractiveIndex = vec4(1.0);
     if (isOutside == 1) {
-        float prevRefractiveIndex = 1.0;
+        vec4 prevRefractiveIndex = vec4(1.0);
         if (objectStackSize > 0) {
-            prevRefractiveIndex = materials[6 * objectStack[objectStackSize - 1].materialID + 4];
+            prevRefractiveIndex = vec4(materials[6 * objectStack[objectStackSize - 1].materialID + 4]);
         }
         refractiveIndex = matRefractiveIndex / prevRefractiveIndex;
     } else {
-        float nextRefractiveIndex = 1.0;
+        vec4 nextRefractiveIndex = vec4(1.0);
         if (objectStackSize > 1) {
-            nextRefractiveIndex = materials[6 * objectStack[objectStackSize - 2].materialID + 4];
+            nextRefractiveIndex = vec4(materials[6 * objectStack[objectStackSize - 2].materialID + 4]);
         }
         refractiveIndex = nextRefractiveIndex / matRefractiveIndex;
     }
@@ -466,7 +467,7 @@ bool SphereIntersection(in Ray ray, in sphere object, inout float hitdist, inout
     if (t < MINDIST) {
         return false;
     }
-    if (t < hitdist) {
+    if ((t - hitdist) < RES) {
         hitdist = t;
         isOutside = ((t1 < MINDIST) && (t2 > MINDIST)) ? -1 : 1;
         normal = normalize(fma(ray.dir, vec3(t), localorigin) * isOutside);
@@ -485,7 +486,7 @@ bool PlaneIntersection(in Ray ray, in plane object, inout float hitdist, inout v
     if (t < MINDIST) {
         return false;
     }
-    if (t < hitdist) {
+    if ((t - hitdist) < RES) {
         hitdist = t;
         normal = faceforward(vec3(0.0, 1.0, 0.0), ray.dir, vec3(0.0, 1.0, 0.0));
         isOutside = 1;
@@ -515,7 +516,7 @@ bool BoxIntersection(in Ray ray, in box object, inout float hitdist, inout vec3 
     if ((t1 > t2) || (t < MINDIST)) {
         return false;
     }
-    if (t < hitdist) {
+    if ((t - hitdist) < RES) {
         hitdist = t;
         // The Signed Component Of p Which Has Highest Magnitude Is The Normal
         vec3 p = abs(fma(ray.dir, vec3(t), localorigin) / object.size);
@@ -547,7 +548,6 @@ bool SphereSliceIntersection(in Ray ray, in sphereSlice object, in float localSl
     float b = 2.0 * dot(localRay.dir, localRay.origin);
     float c = dot(localRay.origin, localRay.origin) - (object.radius * object.radius);
     float discriminant = b * b - 4.0 * c;
-    int isOut = 1;
     if (discriminant < 0.0) {
         return false;
     }
@@ -555,22 +555,19 @@ bool SphereSliceIntersection(in Ray ray, in sphereSlice object, in float localSl
     float t1 = (-b - sqrtD) * 0.5;
     float t2 = (-b + sqrtD) * 0.5;
     if (object.is1stSlice) {
-        t1 = (fma(localRay.dir.x, t1, localRay.origin.x) > -sliceOffset) ? MAXDIST : t1;
-        t2 = (fma(localRay.dir.x, t2, localRay.origin.x) > -sliceOffset) ? MAXDIST : t2;
+        t1 = (fma(localRay.dir.x, t1, localRay.origin.x) > -sliceOffset) ? -MAXDIST : t1;
+        t2 = (fma(localRay.dir.x, t2, localRay.origin.x) > -sliceOffset) ? -MAXDIST : t2;
     } else {
-        t1 = (fma(localRay.dir.x, t1, localRay.origin.x) < sliceOffset) ? MAXDIST : t1;
-        t2 = (fma(localRay.dir.x, t2, localRay.origin.x) < sliceOffset) ? MAXDIST : t2;
+        t1 = (fma(localRay.dir.x, t1, localRay.origin.x) < sliceOffset) ? -MAXDIST : t1;
+        t2 = (fma(localRay.dir.x, t2, localRay.origin.x) < sliceOffset) ? -MAXDIST : t2;
     }
-    float t = (t1 < MINDIST) ? MAXDIST : t1;
-    if (t2 < t) {
-        t = t2;
-        isOut = -1;
-    }
+    float t = (t1 < MINDIST) ? t2 : t1;
     if (t < MINDIST) {
         return false;
     }
-    if (t < hitdist) {
+    if ((t - hitdist) < RES) {
         hitdist = t;
+        int isOut = ((t1 < MINDIST) && (t2 > MINDIST)) ? -1 : 1;
         normal = matrix * normalize(fma(localRay.dir, vec3(t), localRay.origin) * isOut);
         isOutside = (!isSideInvert) ? isOut : -isOut;
         materialID = float(object.materialID);
@@ -726,16 +723,18 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout int is
     vec4 roots = vec4(0.0);
     bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
 
-    float t = MAXDIST;
+    float t = -MAXDIST;
     for (int i = 0; i < 4; i++) {
         if (isReal[i]) {
-            if ((roots[i] < t) && (roots[i] > MINDIST)) {
+            if ((roots[i] < abs(t)) && (roots[i] >= MINDIST)) {
                 t = roots[i];
             }
         }
     }
-
-    if (t < hitdist) {
+    if (t < MINDIST) {
+        return false;
+    }
+    if ((t - hitdist) < RES) {
         hitdist = t;
         // Find The Normals By Calculating The Unit Gradient Of The Equation, Gradient Has Been Written Manually Through The Equations
         // Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
@@ -745,7 +744,12 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout int is
         normal.x = 4.0 * p3.x + 4.0 * p.x * p2.y - 12.0 * p.x * p.y + 4.0 * p.x * p2.z;
         normal.y = 40.0 * p3.z + 4.0 * p2.x * p.z + 4.0 * p2.y * p.z - 24.0 * p.z;
         normal.z = 4.0 * p3.y + 4.0 * p2.x * p.y - 6.0 * p2.x + 6.0 * p2.y + 4.0 * p.y * p2.z;
-        isOutside = ((o2.x * (o2.x + 2.0 * o2.y - 6.0 * o.y + 2.0 * o2.z) + o2.y * (o2.y + 2.0 * o.y + 2.0 * o2.z) + o2.z * (10.0 * o2.z - 12.0) + 1.0) < 0.0) ? -1 : 1;
+        // Taking Midpoint Deals With The Ambiguity Of Whether The Point Lies Inside Or Outside
+        // (In The Case Of Origin And Hit Pos) To Determine Whether Ray Is Outside Or Inside The Object
+        // We Don't Have To Worry About mid Intersecting The Object Itself Because It Can't Happen, Since Raylength >= MINDIST
+        vec3 mid = 0.5 * (o + p);
+        vec3 mid2 = mid * mid;
+        isOutside = ((mid2.x * (mid2.x + 2.0 * mid2.y - 6.0 * mid.y + 2.0 * mid2.z) + mid2.y * (mid2.y + 2.0 * mid.y + 2.0 * mid2.z) + mid2.z * (10.0 * mid2.z - 12.0) + 1.0) < 0.0) ? -1 : 1;
         normal = normalize(normal * isOutside);
         materialID = 1.0;
         lightID = -1.0;
@@ -773,22 +777,30 @@ bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout int 
     vec4 roots = vec4(0.0);
     bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
 
-    float t = MAXDIST;
+    float t = -MAXDIST;
     for (int i = 0; i < 4; i++) {
         if (isReal[i]) {
-            if ((roots[i] < t) && (roots[i] > MINDIST)) {
+            if ((roots[i] < abs(t)) && (roots[i] >= MINDIST)) {
                 t = roots[i];
             }
         }
     }
-
-    if (t < hitdist) {
+    if (t < MINDIST) {
+        return false;
+    }
+    if ((t - hitdist) < RES) {
         hitdist = t;
         // Find The Normals By Calculating The Unit Gradient Of The Equation, Gradient Has Been Written Manually Through The Equations
         // Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
-        normal = fma(d, vec3(t), o);
-        normal = normal * normal * normal;
-        isOutside = (dot(o2, o2) < 1.0) ? -1 : 1;
+        vec3 p = fma(d, vec3(t), o);
+        normal = p * p;
+        normal *= p;
+        // Taking Midpoint Deals With The Ambiguity Of Whether The Point Lies Inside Or Outside
+        // (In The Case Of Origin And Hit Pos) To Determine Whether Ray Is Outside Or Inside The Object
+        // We Don't Have To Worry About mid Intersecting The Object Itself Because It Can't Happen, Since Raylength >= MINDIST
+        vec3 mid = 0.5 * (o + p);
+        vec3 mid2 = mid * mid;
+        isOutside = (dot(mid2, mid2) < 1.0) ? -1 : 1;
         normal = normalize(normal * isOutside);
         materialID = 0.0;
         lightID = -1.0;
@@ -803,25 +815,30 @@ bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3
     mat3 matrix = RotationMatrix(object.rotation);
     vec3 o = (((ray.origin - object.pos) * matrix) / object.scale).xzy;
     vec3 d = ((ray.dir * matrix) / object.scale).xzy;
-    float a4 = dot(d * d, d * d) + 2.0 * dot(d * d, d.yzx * d.yzx);
-    float a3 = 4.0 * (dot(o, d * d * d) + dot(o * d, d.yzx * d.yzx) + dot(o * d, d.zxy * d.zxy));
-    float a2 = 6.0 * dot(o * o, d * d) + 8.0 * dot(o * d, o.yzx * d.yzx) + 2.0 * (dot(o * o, d.yzx * d.yzx) + dot(o * o, d.zxy * d.zxy)) + 2.0 * (object.b * object.b - object.d * object.d) * dot(d, d) - 4.0 * (object.a * object.a * d.x * d.x + object.b * object.b * d.y * d.y);
-    float a1 = 4.0 * (dot(o * o * o, d) + dot(o * o, o.yzx * d.yzx) + dot(o * o, o.zxy * d.zxy) + 2.0 * object.a * object.c * object.d * d.x + (object.b * object.b - object.d * object.d) * dot(o, d) - 2.0 * (object.a * object.a * o.x * d.x + object.b * object.b * o.y * d.y));
-    float a0 = dot(o * o, o * o) + 2.0 * dot(o * o, o.yzx * o.yzx) + object.b * object.b * object.b * object.b + object.d * object.d * object.d * object.d - 2.0 * object.b * object.b * object.d * object.d - 4.0 * object.c * object.c * object.d * object.d + 8.0 * object.a * object.c * object.d * o.x + 2.0 * (object.b * object.b - object.d * object.d) * dot(o, o) - 4.0 * (object.a * object.a * o.x * o.x + object.b * object.b * o.y * o.y);
+    vec3 o2 = o * o;
+    vec3 d2 = d * d;
+    vec3 od = o * d;
+    float a4 = dot(d2, d2) + 2.0 * dot(d2, d2.yzx);
+    float a3 = 4.0 * (dot(o, d2 * d) + dot(od, d2.yzx) + dot(od, d2.zxy));
+    float a2 = 6.0 * dot(o2, d2) + 8.0 * dot(od, od.yzx) + 2.0 * (dot(o2, d2.yzx) + dot(o2, d2.zxy)) + 2.0 * (object.b * object.b - object.d * object.d) * (d2.x + d2.y + d2.z) - 4.0 * (object.a * object.a * d2.x + object.b * object.b * d2.y);
+    float a1 = 4.0 * (dot(o2 * o, d) + dot(o2, od.yzx) + dot(o2, od.zxy) + 2.0 * object.a * object.c * object.d * d.x + (object.b * object.b - object.d * object.d) * (od.x + od.y + od.z) - 2.0 * (object.a * object.a * od.x + object.b * object.b * od.y));
+    float a0 = dot(o2, o2) + 2.0 * dot(o2, o2.yzx) + object.b * object.b * object.b * object.b + object.d * object.d * object.d * object.d - 2.0 * object.b * object.b * object.d * object.d - 4.0 * object.c * object.c * object.d * object.d + 8.0 * object.a * object.c * object.d * o.x + 2.0 * (object.b * object.b - object.d * object.d) * (o2.x + o2.y + o2.z) - 4.0 * (object.a * object.a * o2.x + object.b * object.b * o2.y);
 
     vec4 roots = vec4(0.0);
     bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
 
-    float t = MAXDIST;
+    float t = -MAXDIST;
     for (int i = 0; i < 4; i++) {
         if (isReal[i]) {
-            if ((roots[i] < t) && (roots[i] > MINDIST)) {
+            if ((roots[i] < abs(t)) && (roots[i] >= MINDIST)) {
                 t = roots[i];
             }
         }
     }
-
-    if (t < hitdist) {
+    if (t < MINDIST) {
+        return false;
+    }
+    if ((t - hitdist) < RES) {
         hitdist = t;
         // Find The Normals By Calculating The Unit Gradient Of The Equation, Gradient Has Been Written Manually Through The Equations
         // Unit Gradient = normalize(<∂f/∂x,∂f/∂y,∂f/∂z>)
@@ -830,6 +847,9 @@ bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3
         normal.x = 4.0 * (p.x * term1 - 2.0 * object.a * (object.a * p.x - object.c * object.d));
         normal.y = 4.0 * p.z * term1;
         normal.z = 4.0 * p.y * (term1 - 2.0 * object.b * object.b);
+        // Taking Midpoint Deals With The Ambiguity Of Whether The Point Lies Inside Or Outside
+        // (In The Case Of Origin And Hit Pos) To Determine Whether Ray Is Outside Or Inside The Object
+        // We Don't Have To Worry About mid Intersecting The Object Itself Because It Can't Happen, Since Raylength >= MINDIST
         vec3 mid = 0.5 * (o + p);
         float term2 = dot(mid, mid) + object.b * object.b - object.d * object.d;
         float term3 = object.a * mid.x - object.c * object.d;
@@ -1015,7 +1035,7 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int
         previousRadius = radius;
     }
 
-    if (t < hitdist) {
+    if ((t - hitdist) < RES) {
         hitdist = t;
         p = fma(ray.dir, vec3(t), ray.origin);
         isOutside = int(k);
@@ -1307,7 +1327,7 @@ float InverseSampleWavelengthPDF(in float l_min, in float l_max) {
 // https://cgg.mff.cuni.cz/wp-content/uploads/2021/05/WNDWH14HWSS.pdf
 vec4 SampleWavelengths(in float l_h) {
     // Generate Wavelengths By Applying Rotation Function On Hero Wavelength
-    return 390.0 + mod(l_h - 390.0 + 0.25 * vec4(1.0, 2.0, 3.0, 4.0) * 330.0, 330.0);
+    return vec4(l_h, 390.0 + mod(l_h - 390.0 + vec3(1.0, 2.0, 3.0) * 110.0, 330.0));
 }
 
 vec2 SampleUniformUnitDisk(inout uint seed) {
@@ -1401,13 +1421,13 @@ float iE_Fu(in float A_F, in float B_F, in float icos) {
     return 1.0 - fma(B_F, icos * fma(icos, fma(icos, fma(icos, g_4, g_3), g_2), g_1), A_F);
 }
 
-// Energy Preserving Oren-Nayer - EON Diffuse BRDF
+// Energy Preserving Oren-Nayer - EON Rough Diffuse BRDF
 // https://arxiv.org/pdf/2410.18026v1
 vec4 OrenNayer(in vec4 spectra, in vec3 inDir, in vec3 outDir, in vec3 normal, in float roughness) {
     // Multi-Scattering Term Is Negligible When Roughness -> 0
     // Don't Include Multi-Scattering Term For Roughness -> 0, Because Of Emerging 0 / 0 Form
     // When Roughness -> 0, Oren-Nayer Model Becomes Lambertian Model
-    // Single-Scattering Term Is By Fujii Oren-Nayer - FON Diffuse BRDF
+    // Single-Scattering Term Is By Fujii Oren-Nayer - FON Rough Diffuse BRDF
     // https://mimosa-pudica.net/improved-oren-nayar.html
     float A_F = 1.0 / fma(roughness, fma(-TWOBYTHREE, INVPI, 0.5), 1.0);
     float B_F = roughness * A_F;
@@ -1434,11 +1454,11 @@ float RefractiveIndexWavelength(in float l, in float n, in float l_n, in float s
     return fma(s, (l_n / l) - 1.0, n);
 }
 
-float RefractiveIndexBK7Glass(in float l) {
+vec4 RefractiveIndexBK7Glass(in vec4 l) {
     // Sellmeier Equation For Refractive Index Of BK7 Glass
     l *= 1e-3;
-    float l2 = l * l;
-    float n2 = 1.0;
+    vec4 l2 = l * l;
+    vec4 n2 = vec4(1.0);
     n2 += (1.03961212 * l2) / (l2 - 6.00069867e-3);
     n2 += (0.231792344 * l2) / (l2 - 2.00179144e-2);
     n2 += (1.01046945 * l2) / (l2 - 1.03560653e2);
@@ -1573,6 +1593,7 @@ uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inou
         } else {
             bxdfFlags = bxdfFlags | BXDF_TRANSMIT;
         }
+        // For Refractive Index -> 1, Even The Roughness Becomes Insignificant, Hence Ray Passes Through Without Any Deviation
         bxdfFlags = (abs(refractiveIndex - 1.0) < 1e-4) ? (bxdfFlags | BXDF_CLEAR) : bxdfFlags;
         return bxdfFlags;
     }
@@ -1695,7 +1716,7 @@ vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refract
     return outDir;
 }
 
-float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags) {
+float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, in bool isHeroWavelength) {
     // PDF For Sampling Directions Of BXDF
     float pdf = 1.0;
     if (bool(bxdfFlags & BXDF_DIFFUSE)) {
@@ -1707,7 +1728,7 @@ float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in
             // We Are Only Sampling Direction Along The Reflected Direction
             // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
             // Which Gets Canceled With The BRDF
-            pdf = 1.0;
+            pdf = isHeroWavelength ? 1.0 : 0.0;
         } else {
             float alpha2 = mat.roughness * mat.roughness;
             // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
@@ -1719,10 +1740,10 @@ float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         // Assumes dot(inDir, normal) < 0 and dot(outDir, normal) < 0
         if ((mat.roughness < 1e-3) || ((bxdfFlags & BXDF_CLEAR) == BXDF_CLEAR)) {
-            // We Are Only Sampling Direction Along The Refractede Direction
+            // We Are Only Sampling Direction Along The Refracted Direction
             // So PDF Will Be delta(w_o - w_t) Because Intergral Of PDF Across The Hemisphere Has To Be 1
             // Which Gets Canceled With The BTDF
-            pdf = 1.0;
+            pdf = isHeroWavelength ? 1.0 : 0.0;
         } else {
             float alpha2 = mat.roughness * mat.roughness;
             // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
@@ -1811,7 +1832,7 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
     return vec4(0.0);
 }
 
-vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBXDFWeight, inout bool isTerminate, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
+vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBXDFWeight, inout bool isTerminate, inout bool isTerminateOthers, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
     // Traces A Ray Along The Given Origin And Direction Then Calculates Light Interactions
     vec4 radiance = vec4(0.0);
     float hitdist = MAXDIST;
@@ -1830,10 +1851,16 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
     light lt;
     GetMaterialMix(mat, materialID);
     GetLightMix(lt, lightID);
-    float refractiveIndex = GetRefractiveIndex(isOutside, mat.refractiveIndex, objectStack, objectStackSize);
+    // Currently Every Material Has The Following Refractive Index Which Varies By Wavelength (Temporary)
+    mat.refractiveIndex = RefractiveIndexBK7Glass(l);
+    float refractiveIndex = GetRefractiveIndex(isOutside, mat.refractiveIndex, objectStack, objectStackSize).x;
     uint bxdfFlags = GetBXDFFlags(dot(inRay.dir, normal), mat, refractiveIndex, seed);
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         UpdateObjectStack(isOutside, objectID, materialID, objectStack, objectStackSize);
+    }
+    // Currently We Terminate Other Wavelengths Of Any Ray That Didn't Have Diffuse Interaction (Temporary)
+    if (bool(bxdfFlags & BXDF_SPECULAR) || bool(bxdfFlags & BXDF_TRANSMIT)) {
+        isTerminateOthers = true;
     }
     Ray outRay = inRay;
     if (isHit) {
@@ -1847,7 +1874,7 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
         // Calculate The Next Ray's Origin And Direction
         outRay.origin = fma(inRay.dir, vec3(hitdist), inRay.origin);
         outRay.dir = SampleBXDF(inRay.dir, normal, mat, refractiveIndex, bxdfFlags, seed);
-        float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags);
+        float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags, true);
         // Sample The Light Source Every Bounce
         // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BXDF Sampling
         radiance = SampleLightSource(l, rayradiance, inRay, outRay, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
@@ -1872,7 +1899,7 @@ vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint see
     return radiance;
 }
 
-vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
+vec4 TracePath(in vec4 l, in Ray ray, inout bool isTerminateOthers, inout uint seed) {
     // Traces A Path Starting From The Given Origin And Direction
     // Calculates The Incoming Radiance In The Given Ray
     vec4 radiance = vec4(0.0);
@@ -1885,12 +1912,29 @@ vec4 TracePath(in vec4 l, in Ray ray, inout uint seed) {
         objectStack[i] = stack(-1, -1);
     }
     for (int i = 0; i < pathLength; i++) {
-        radiance += TraceRay(l, rayradiance, ray, seed, MISBXDFWeight, isTerminate, objectStack, objectStackSize);
+        radiance += TraceRay(l, rayradiance, ray, seed, MISBXDFWeight, isTerminate, isTerminateOthers, objectStack, objectStackSize);
         if (isTerminate) {
             break;
         }
     }
     return radiance;
+}
+
+void Albedo(inout vec4 radiance, in vec4 l, in float hitdist, in float materialID, in float lightID) {
+    material mat;
+    light lt;
+    GetMaterialMix(mat, materialID);
+    GetLightMix(lt, lightID);
+    if (lt.emission.y > 0.0) {
+        radiance = Emit(l, lt);
+        return;
+    }
+    if (mat.type == 3) {
+        // Those Who Transmit Light, Albedo Is Taken As 1
+        radiance = vec4(1.0);
+        return;
+    }
+    radiance = mat.spectrum.w * SpectralPowerDistribution(l, mat.spectrum.y, mat.spectrum.z, int(mat.spectrum.x));
 }
 
 void Accumulate(in vec3 inColor, inout vec3 outColor, in float temporalAccumulateAmount) {
@@ -2044,10 +2088,11 @@ vec4 Scene(in ivec2 xy) {
     int objectID = 0;
     int iterations = 0;
     vec3 hitpos = vec3(0.0);
+    bool isHit = false;
 
     if ((isTemporalReproj) || (mode != 0)) {
-        bool isHit = Intersection(ray, hitdist, normal, isOutside, materialID, lightID, objectID, iterations);
-        hitpos = ray.origin + ray.dir * hitdist;
+        isHit = Intersection(ray, hitdist, normal, isOutside, materialID, lightID, objectID, iterations);
+        hitpos = fma(ray.dir, vec3(hitdist), ray.origin);
         color.w = hitdist;
     }
 
@@ -2091,20 +2136,35 @@ vec4 Scene(in ivec2 xy) {
     if (mode == 0) {
         // Use HeroWavelength To Get Rid Of Color Noise
         // Using 4 Sub-Samples For A Single Sample
-        float l_h = SampleHeroWavelength(360.0, 800.0, seed);
+        float l_h = SampleHeroWavelength(390.0, 720.0, seed);
         vec4 l = SampleWavelengths(l_h);
+        bool isTerminateOthers = false;
         // Reciprocal Of Number Of Wavelengths Per Ray
         float invNuml = 0.25;
-        // Trace Path In The Scene
-        vec4 radiance = TracePath(l, ray, seed);
-        color.xyz += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
+        // Trace Path In The Scene, From Camera To Light Source
+        vec4 radiance = TracePath(l, ray, isTerminateOthers, seed);
+        if (isTerminateOthers) {
+            color.xyz += radiance.x * WaveToXYZ(l.x) * InverseSampleWavelengthPDF(390.0, 720.0);
+        } else {
+            color.xyz += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
+        }
         if (bloom) {
             color.xyz *= factor / 1.16;
         }
     }
 
     if (mode == 1) {
-        color.xyz = vec3(max(dot(normal, -forwardDir), 0.0));
+        float l_h = SampleHeroWavelength(390.0, 720.0, seed);
+        vec4 l = SampleWavelengths(l_h);
+        // Reciprocal Of Number Of Wavelengths Per Ray
+        float invNuml = 0.25;
+        // Compute The Albedo
+        vec4 radiance = vec4(0.0);
+        if (isHit) {
+            Albedo(radiance, l, hitdist, materialID, lightID);
+        }
+        color.xyz += (radiance.x * WaveToXYZ(l.x) + radiance.y * WaveToXYZ(l.y) + radiance.z * WaveToXYZ(l.z) + radiance.w * WaveToXYZ(l.w)) * InverseSampleWavelengthPDF(390.0, 720.0) * invNuml;
+        color.xyz *= 0.005;
     }
 
     if (mode == 2) {
