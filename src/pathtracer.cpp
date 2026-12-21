@@ -3831,19 +3831,19 @@ float sdfmaterial(in vec3 p)
             renderData["camera"]["position"][2] = camera.pos.z;
 
            	for (int i = 0; i < (resolution[0] * resolution[1]); i++) {
-                glm::vec3 inColor = glm::vec3(pixels[4*i], pixels[4*i+1], pixels[4*i+2]);
-                inColor = IlluminantEToD65(inColor);
-                inColor = glm::max(XYZToRGB(inColor), glm::vec3(0.0));
-                inColor = tonemapping(inColor, L50, steepness, tonemap);
-                inColor = glm::vec3(sRGBCompanding(inColor.x), sRGBCompanding(inColor.y), sRGBCompanding(inColor.z));
+                glm::vec3 inColor = glm::vec3(pixels[4*i], pixels[4*i+1], pixels[4*i+2]) * camera.eV * 0.0116f;
+                glm::vec3 outColor = IlluminantEToD65(inColor);
+                outColor = glm::max(XYZToRGB(outColor), glm::vec3(0.0));
+                outColor = tonemapping(outColor, L50, steepness, tonemap);
+                outColor = glm::vec3(sRGBCompanding(outColor.x), sRGBCompanding(outColor.y), sRGBCompanding(outColor.z));
 
-          		pixelsRGB[3*i] = (char)(inColor.x * 255.0);
-          		pixelsRGB[3*i+1] = (char)(inColor.y * 255.0);
-          		pixelsRGB[3*i+2] = (char)(inColor.z * 255.0);
+          		pixelsRGB[3*i] = (char)(outColor.x * 255.0);
+          		pixelsRGB[3*i+1] = (char)(outColor.y * 255.0);
+          		pixelsRGB[3*i+2] = (char)(outColor.z * 255.0);
 
-                renderData["data"][i][0] = RoundSignificant(pixels[4*i], 1e8f);
-                renderData["data"][i][1] = RoundSignificant(pixels[4*i+1], 1e8f);
-                renderData["data"][i][2] = RoundSignificant(pixels[4*i+2], 1e8f);
+                renderData["data"][i][0] = RoundSignificant(inColor.x, 1e8f);
+                renderData["data"][i][1] = RoundSignificant(inColor.y, 1e8f);
+                renderData["data"][i][2] = RoundSignificant(inColor.z, 1e8f);
            	}
 
            	SavePPM(renderPPMDir, resolution[0], resolution[1], pixelsRGB);

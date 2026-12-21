@@ -609,27 +609,27 @@ bool LensIntersection(in Ray ray, in lens object, inout float hitdist, inout vec
 }
 
 float EvalQuadratic(in float a, in float b, in float c, in float x) {
-    return x * (x * a + b) + c;
+    return fma(x, fma(x, a, b), c);
 }
 
 vec3 EvalQuadratic(in float a, in float b, in float c, in vec3 x) {
-    return x * (x * a + b) + c;
+    return fma(x, fma(x, vec3(a), vec3(b)), vec3(c));
 }
 
 float EvalCubic(in float a, in float b, in float c, in float d, in float x) {
-    return x * (x * (x * a + b) + c) + d;
+    return fma(x, fma(x, fma(x, a, b), c), d);
 }
 
 vec2 EvalCubic(in float a, in float b, in float c, in float d, in vec2 x) {
-    return x * (x * (x * a + b) + c) + d;
+    return fma(x, fma(x, fma(x, vec2(a), vec2(b)), vec2(c)), vec2(d));
 }
 
 vec3 EvalCubic(in float a, in float b, in float c, in float d, in vec3 x) {
-    return x * (x * (x * a + b) + c) + d;
+    return fma(x, fma(x, fma(x, vec3(a), vec3(b)), vec3(c)), vec3(d));
 }
 
 vec2 EvalQuartic(in float a, in float b, in float c, in float d, in float e, in vec2 x) {
-    return x * (x * (x * (x * a + b) + c) + d) + e;
+    return fma(x, fma(x, fma(x, fma(x, vec2(a), vec2(b)), vec2(c)), vec2(d)), vec2(e));
 }
 
 bvec3 SolveCubic(in float b, in float c, in float d, inout vec3 roots) {
@@ -654,7 +654,7 @@ bvec3 SolveCubic(in float b, in float c, in float d, inout vec3 roots) {
     }
     float sqrtnegQ = sqrt(-Q);
     float thetadiv3 = acos(R / (sqrtnegQ * sqrtnegQ * sqrtnegQ)) * ONEBYTHREE;
-    float TWOPIBYTHREE = fma(2.0, PI, ONEBYTHREE);
+    float TWOPIBYTHREE = TWOBYTHREE * PI;
     roots = 2.0 * sqrtnegQ * vec3(cos(thetadiv3), cos(thetadiv3 + TWOPIBYTHREE), cos(fma(2.0, TWOPIBYTHREE, thetadiv3))) - bdiv3;
     // Apply Newton Raphson Method 2 Times To Increase The Accuracy
     for (int i = 0; i < 2; i++) {
@@ -663,16 +663,13 @@ bvec3 SolveCubic(in float b, in float c, in float d, inout vec3 roots) {
     return bvec3(true);
 }
 
-bvec4 SolveQuartic(in float a, in float b, in float c, in float d, in float e, inout vec4 roots) {
+bvec4 SolveQuartic(in float b, in float c, in float d, in float e, inout vec4 roots) {
     // https://www.mdpi.com/2227-7390/10/14/2377
     // Solves Quartic Equation By Using The Method Given In The Above Paper
-    float inva = 1.0 / a;
-    float inva2 = inva * 0.5;
-    float inva2a2 = inva2 * inva2;
     float bb = b * b;
-    float p = -1.5 * bb * inva2a2 + c * inva;
-    float q = bb * b * inva2a2 * inva2 - b * c * inva * inva2 + d * inva;
-    float r = -0.1875 * bb * bb * inva2a2 * inva2a2 + 0.5 * c * bb * inva2a2 * inva2 - b * d * inva2a2 + e * inva;
+    float p = fma(-0.375, bb, c);
+    float q = fma(0.5 * b, fma(0.25, bb, -c), d);
+    float r = fma(0.25, fma(0.25 * bb, fma(-0.1875, bb, c), -b * d), e);
     vec3 s = vec3(0.0);
     SolveCubic(0.5 * -p, -r, 0.5 * p * r - 0.125 * q * q, s);
     float s2subp = 2.0 * s.x - p;
@@ -684,18 +681,18 @@ bvec4 SolveQuartic(in float a, in float b, in float c, in float d, in float e, i
     float q2divsqrt = 2.0 * q / sqrts2subp;
     float invaddq2div = invs2subp + q2divsqrt;
     float invsubq2div = invs2subp - q2divsqrt;
-    float bdiv4a = 0.25 * inva * b;
+    float bdiv4a = 0.25 * b;
     bvec4 isReal = bvec4(false);
     if (invaddq2div >= 0.0) {
         roots.xy = 0.5 * (-sqrts2subp + vec2(1.0, -1.0) * sqrt(invaddq2div)) - bdiv4a;
         // Apply Newton Raphson Method To Increase The Accuracy
-        roots.xy -= EvalQuartic(a, b, c, d, e, roots.xy) / EvalCubic(4.0 * a, 3.0 * b, 2.0 * c, d, roots.xy);
+        roots.xy -= EvalQuartic(1.0, b, c, d, e, roots.xy) / EvalCubic(4.0, 3.0 * b, 2.0 * c, d, roots.xy);
         isReal.xy = bvec2(true);
     }
     if (invsubq2div >= 0.0) {
         roots.zw = 0.5 * (sqrts2subp + vec2(1.0, -1.0) * sqrt(invsubq2div)) - bdiv4a;
         // Apply Newton Raphson Method To Increase The Accuracy
-        roots.zw -= EvalQuartic(a, b, c, d, e, roots.zw) / EvalCubic(4.0 * a, 3.0 * b, 2.0 * c, d, roots.zw);
+        roots.zw -= EvalQuartic(1.0, b, c, d, e, roots.zw) / EvalCubic(4.0, 3.0 * b, 2.0 * c, d, roots.zw);
         isReal.zw = bvec2(true);
     }
     return isReal;
@@ -714,14 +711,16 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout int is
     vec3 o3 = o2 * o;
     vec3 d3 = d2 * d;
     vec3 od = o * d;
-    float a4 = dot(vec3(d.x, d.y, 10.0 * d.z), d3) + 2.0 * dot(d2.xyz, d2.yzx);
-    float a3 = 4.0 * (dot(vec3(o.x, o.y, 10.0 * o.z), d3) + dot(od, vec3(d2.y + d2.z, d2.x + d2.z, d2.x + d2.y))) + 2.0 * d3.y - 6.0 * d2.x * d.y;
-    float a2 = 6.0 * dot(vec3(o.x, o.y, 10.0 * o.z), o * d2) + 2.0 * (dot(o2.xy, d2.yx) + dot(o2.xz, d2.zx) + dot(o2.yz, d2.zy)) + 8.0 * dot(od.xxy, od.yzz) + 6.0 * o.y * d2.y - 6.0 * o.y * d2.x - 12.0 * od.x * d.y - 12.0 * d2.z;
-    float a1 = 4.0 * (dot(vec3(o.x, o.y, 10.0 * o.z) * o2, d) + dot(o2.xx, od.yz) + dot(o2.yy, od.xz) + dot(o2.zz, od.xy)) + 6.0 * o2.y * d.y - 6.0 * o2.x * d.y - 12.0 * od.x * o.y - 24.0 * od.z;
-    float a0 = dot(vec3(o.x, o.y, 10.0 * o.z), o3) + 2.0 * dot(o2.xxy, o2.yzz) + 2.0 * o3.y - 6.0 * o2.x * o.y - 12.0 * o2.z + 1.0;
+    float inva4 = 1.0 / (dot(vec3(d.x, d.y, 10.0 * d.z), d3) + 2.0 * dot(d2.xyz, d2.yzx));
+    float a3 = (4.0 * (dot(vec3(o.x, o.y, 10.0 * o.z), d3) + dot(od, vec3(d2.y + d2.z, d2.x + d2.z, d2.x + d2.y))) + 2.0 * d3.y - 6.0 * d2.x * d.y) * inva4;
+    float a2 = (6.0 * dot(vec3(o.x, o.y, 10.0 * o.z), o * d2) + 2.0 * (dot(o2.xy, d2.yx) + dot(o2.xz, d2.zx) + dot(o2.yz, d2.zy)) +
+                8.0 * dot(od.xxy, od.yzz) + 6.0 * o.y * d2.y - 6.0 * o.y * d2.x - 12.0 * od.x * d.y - 12.0 * d2.z) * inva4;
+    float a1 = (4.0 * (dot(vec3(o.x, o.y, 10.0 * o.z) * o2, d) + dot(o2.xx, od.yz) + dot(o2.yy, od.xz) + dot(o2.zz, od.xy)) +
+                6.0 * o2.y * d.y - 6.0 * o2.x * d.y - 12.0 * od.x * o.y - 24.0 * od.z) * inva4;
+    float a0 = (dot(vec3(o.x, o.y, 10.0 * o.z), o3) + 2.0 * dot(o2.xxy, o2.yzz) + 2.0 * o3.y - 6.0 * o2.x * o.y - 12.0 * o2.z + 1.0) * inva4;
 
     vec4 roots = vec4(0.0);
-    bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
+    bvec4 isReal = SolveQuartic(a3, a2, a1, a0, roots);
 
     float t = -MAXDIST;
     for (int i = 0; i < 4; i++) {
@@ -749,7 +748,8 @@ bool Thritorius(in Ray ray, inout float hitdist, inout vec3 normal, inout int is
         // We Don't Have To Worry About mid Intersecting The Object Itself Because It Can't Happen, Since Raylength >= MINDIST
         vec3 mid = 0.5 * (o + p);
         vec3 mid2 = mid * mid;
-        isOutside = ((mid2.x * (mid2.x + 2.0 * mid2.y - 6.0 * mid.y + 2.0 * mid2.z) + mid2.y * (mid2.y + 2.0 * mid.y + 2.0 * mid2.z) + mid2.z * (10.0 * mid2.z - 12.0) + 1.0) < 0.0) ? -1 : 1;
+        isOutside = ((mid2.x * (mid2.x + 2.0 * mid2.y - 6.0 * mid.y + 2.0 * mid2.z) + mid2.y *
+                    (mid2.y + 2.0 * mid.y + 2.0 * mid2.z) + mid2.z * (10.0 * mid2.z - 12.0) + 1.0) < 0.0) ? -1 : 1;
         normal = normalize(normal * isOutside);
         materialID = 1.0;
         lightID = -1.0;
@@ -768,14 +768,14 @@ bool SmoothCuboid(in Ray ray, inout float hitdist, inout vec3 normal, inout int 
     vec3 d = ray.dir.xyz;
     vec3 o2 = o * o;
     vec3 d2 = d * d;
-    float a4 = dot(d2, d2);
-    float a3 = 4.0 * dot(o, d2 * d);
-    float a2 = 6.0 * dot(o2, d2);
-    float a1 = 4.0 * dot(o2 * o, d);
-    float a0 = dot(o2, o2) - 1.0;
+    float inva4 = 1.0 / dot(d2, d2);
+    float a3 = 4.0 * dot(o, d2 * d) * inva4;
+    float a2 = 6.0 * dot(o2, d2) * inva4;
+    float a1 = 4.0 * dot(o2 * o, d) * inva4;
+    float a0 = (dot(o2, o2) - 1.0) * inva4;
 
     vec4 roots = vec4(0.0);
-    bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
+    bvec4 isReal = SolveQuartic(a3, a2, a1, a0, roots);
 
     float t = -MAXDIST;
     for (int i = 0; i < 4; i++) {
@@ -818,14 +818,18 @@ bool DupinCyclide(in Ray ray, in cyclide object, inout float hitdist, inout vec3
     vec3 o2 = o * o;
     vec3 d2 = d * d;
     vec3 od = o * d;
-    float a4 = dot(d2, d2) + 2.0 * dot(d2, d2.yzx);
-    float a3 = 4.0 * (dot(o, d2 * d) + dot(od, d2.yzx) + dot(od, d2.zxy));
-    float a2 = 6.0 * dot(o2, d2) + 8.0 * dot(od, od.yzx) + 2.0 * (dot(o2, d2.yzx) + dot(o2, d2.zxy)) + 2.0 * (object.b * object.b - object.d * object.d) * (d2.x + d2.y + d2.z) - 4.0 * (object.a * object.a * d2.x + object.b * object.b * d2.y);
-    float a1 = 4.0 * (dot(o2 * o, d) + dot(o2, od.yzx) + dot(o2, od.zxy) + 2.0 * object.a * object.c * object.d * d.x + (object.b * object.b - object.d * object.d) * (od.x + od.y + od.z) - 2.0 * (object.a * object.a * od.x + object.b * object.b * od.y));
-    float a0 = dot(o2, o2) + 2.0 * dot(o2, o2.yzx) + object.b * object.b * object.b * object.b + object.d * object.d * object.d * object.d - 2.0 * object.b * object.b * object.d * object.d - 4.0 * object.c * object.c * object.d * object.d + 8.0 * object.a * object.c * object.d * o.x + 2.0 * (object.b * object.b - object.d * object.d) * (o2.x + o2.y + o2.z) - 4.0 * (object.a * object.a * o2.x + object.b * object.b * o2.y);
+    float inva4 = 1.0 / (dot(d2, d2) + 2.0 * dot(d2, d2.yzx));
+    float a3 = 4.0 * (dot(o, d2 * d) + dot(od, d2.yzx) + dot(od, d2.zxy)) * inva4;
+    float a2 = (6.0 * dot(o2, d2) + 8.0 * dot(od, od.yzx) + 2.0 * (dot(o2, d2.yzx) + dot(o2, d2.zxy)) + 2.0 * (object.b * object.b - object.d * object.d) *
+                (d2.x + d2.y + d2.z) - 4.0 * (object.a * object.a * d2.x + object.b * object.b * d2.y)) * inva4;
+    float a1 = 4.0 * (dot(o2 * o, d) + dot(o2, od.yzx) + dot(o2, od.zxy) + 2.0 * object.a * object.c * object.d * d.x +
+                (object.b * object.b - object.d * object.d) * (od.x + od.y + od.z) - 2.0 * (object.a * object.a * od.x + object.b * object.b * od.y)) * inva4;
+    float a0 = (dot(o2, o2) + 2.0 * dot(o2, o2.yzx) + object.b * object.b * object.b * object.b + object.d * object.d * object.d * object.d -
+                2.0 * object.b * object.b * object.d * object.d - 4.0 * object.c * object.c * object.d * object.d + 8.0 * object.a * object.c * object.d * o.x +
+                2.0 * (object.b * object.b - object.d * object.d) * (o2.x + o2.y + o2.z) - 4.0 * (object.a * object.a * o2.x + object.b * object.b * o2.y)) * inva4;
 
     vec4 roots = vec4(0.0);
-    bvec4 isReal = SolveQuartic(a4, a3, a2, a1, a0, roots);
+    bvec4 isReal = SolveQuartic(a3, a2, a1, a0, roots);
 
     float t = -MAXDIST;
     for (int i = 0; i < 4; i++) {
@@ -1047,7 +1051,16 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int
     return false;
 }
 
-bool Intersection(in Ray ray, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID, inout int objectID, inout int iterations) {
+bool Intersection(
+    in Ray ray,
+    inout float hitdist,
+    inout vec3 normal,
+    inout int isOutside,
+    inout float materialID,
+    inout float lightID,
+    inout int objectID,
+    inout int iterations
+) {
     // Finds The Ray-Intersection Of Every Object In The Scene
     bool isHit = false;
     int offset = 0;
@@ -1600,7 +1613,17 @@ uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inou
     return bxdfFlags;
 }
 
-vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in float hitdist, in vec3 normal, in int isOutside, in material mat, in float refractiveIndex, in uint bxdfFlags) {
+vec4 EvaluateBXDF(
+    in vec4 l,
+    in vec3 inDir,
+    in vec3 outDir,
+    in float hitdist,
+    in vec3 normal,
+    in int isOutside,
+    in material mat,
+    in float refractiveIndex,
+    in uint bxdfFlags
+) {
     // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
     // Compute Radiance Along Outgoing Direction w.r.t Incoming Irradiance
     // Rendering Equation Intergral:
@@ -1685,7 +1708,14 @@ vec4 EvaluateBXDF(in vec4 l, in vec3 inDir, in vec3 outDir, in float hitdist, in
     return eval;
 }
 
-vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed) {
+vec3 SampleBXDF(
+    in vec3 inDir,
+    in vec3 normal,
+    in material mat,
+    in float refractiveIndex,
+    in uint bxdfFlags,
+    inout uint seed
+) {
     // Sample Directions Of BXDF
     vec3 outDir = inDir;
     if (bool(bxdfFlags & BXDF_DIFFUSE)) {
@@ -1716,7 +1746,15 @@ vec3 SampleBXDF(in vec3 inDir, in vec3 normal, in material mat, in float refract
     return outDir;
 }
 
-float BXDFPDF(in vec3 inDir, in vec3 outDir, in vec3 normal, in material mat, in float refractiveIndex, in uint bxdfFlags, in bool isHeroWavelength) {
+float BXDFPDF(
+    in vec3 inDir,
+    in vec3 outDir,
+    in vec3 normal,
+    in material mat,
+    in float refractiveIndex,
+    in uint bxdfFlags,
+    in bool isHeroWavelength
+) {
     // PDF For Sampling Directions Of BXDF
     float pdf = 1.0;
     if (bool(bxdfFlags & BXDF_DIFFUSE)) {
@@ -1770,7 +1808,21 @@ float MISPowerHeuristicsBeta2(in float pdf1, in float pdf2) {
     return pdf1 * pdf1 / (pdf1 * pdf1 + pdf2 * pdf2);
 }
 
-vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outRay, in float hitdist, in vec3 normal, in int isOutside, in material mat, in float refractiveIndex, in uint bxdfFlags, inout uint seed, in float BXDFpdf, inout float MISBXDFWeight) {
+vec4 SampleLightSource(
+    in vec4 l,
+    in vec4 rayradiance,
+    in Ray inRay,
+    in Ray outRay,
+    in float hitdist,
+    in vec3 normal,
+    in int isOutside,
+    in material mat,
+    in float refractiveIndex,
+    in uint bxdfFlags,
+    inout uint seed,
+    in float BXDFpdf,
+    inout float MISBXDFWeight
+) {
     // Light Source Sampling Method
     // Samples The Rays Towards The Light Source
     float boundingRadius = 0.0;
@@ -1832,7 +1884,16 @@ vec4 SampleLightSource(in vec4 l, in vec4 rayradiance, in Ray inRay, in Ray outR
     return vec4(0.0);
 }
 
-vec4 TraceRay(in vec4 l, inout vec4 rayradiance, inout Ray inRay, inout uint seed, inout float MISBXDFWeight, inout bool isTerminate, inout bool isTerminateOthers, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
+vec4 TraceRay(in vec4 l,
+    inout vec4 rayradiance,
+    inout Ray inRay,
+    inout uint seed,
+    inout float MISBXDFWeight,
+    inout bool isTerminate,
+    inout bool isTerminateOthers,
+    inout stack objectStack[OBJECT_STACK_SIZE],
+    inout int objectStackSize
+) {
     // Traces A Ray Along The Given Origin And Direction Then Calculates Light Interactions
     vec4 radiance = vec4(0.0);
     float hitdist = MAXDIST;
