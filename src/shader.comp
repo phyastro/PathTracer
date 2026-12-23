@@ -964,6 +964,7 @@ bool SearchSDF(in vec3 p, in vec3 invdir, inout vec2 tMinMax, inout uint set1, i
     return isFoundSDF;
 }
 
+// Over-Relaxation Sphere Tracing Method
 bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID, inout int i) {
     // Anything Within MINDIST Is Ignored, So Start With Initial Distance, MINDIST
     float t = MINDIST;
@@ -1051,6 +1052,83 @@ bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int
     return false;
 }
 
+/*
+// Approximate Surface As Plane Method: Only Works For Convex Isolated Surfaces
+bool SphereTracing(in Ray ray, inout float hitdist, inout vec3 normal, inout int isOutside, inout float materialID, inout float lightID, inout int i) {
+    // Anything Within MINDIST Is Ignored, So Start With Initial Distance, MINDIST
+    float t = MINDIST;
+    float deltat = 0.0;
+    float radius = 0.0;
+    float previousRadius = 0.0;
+    float normalEstimate = 0.0;
+    float prevNormalEstimate = 0.0;
+    vec3 p = ray.origin;
+    vec3 invdir = 1.0 / ray.dir;
+    int points = 0;
+    vec2 tMinMax = vec2(MAXDIST);
+    uint set1 = 0;
+    uint set2 = 0;
+    uint set3 = 0;
+    uint set4 = 0;
+    if (SearchSDF(p, invdir, tMinMax, set1, set2, set3, set4)) {
+        t = max(tMinMax.x, t);
+        p = fma(ray.dir, vec3(t), ray.origin);
+    } else {
+        return false;
+    }
+    radius = SDF(p, set1, set2, set3, set4);
+    float k = sign(radius);
+    deltat = radius;
+
+    for (i = 0; i < 512; i++) {
+        // Calculate SDF
+        radius = SDF(p, set1, set2, set3, set4);
+        // Minimum Distance
+        // TODO: Different Materials Use Different SDFRes For Optimization
+        // Note: Refraction Requries Very Small SDFRes, Where As Reflection Doesn't Need Precise Intersection
+        if (abs(radius) < SDFRes) {
+            break;
+        }
+        // Bounding Box Check
+        if (t > tMinMax.y) {
+            points += 1;
+        } else {
+            points = 0;
+        }
+        if (points >= 2) {
+            t = tMinMax.y + 1e-3;
+            tMinMax = vec2(MAXDIST);
+            if (SearchSDF(fma(ray.dir, vec3(t), ray.origin), invdir, tMinMax, set1, set2, set3, set4)) {
+                tMinMax += vec2(t); // We Need It To Be With Respect To Ray Origin
+                t = max(tMinMax.x, t); // We Don't Want To Start The Ray From Back, Possible If tMinMax.x Is Negative
+                p = fma(ray.dir, vec3(t), ray.origin);
+                continue;
+            } else {
+                return false;
+            }
+        }
+        // Update Distance
+        normalEstimate = (radius - previousRadius) / deltat;
+        deltat = radius * k * (((normalEstimate - prevNormalEstimate) > 0.0) ? (1.0 / abs(normalEstimate)) : 1.0);
+        t += deltat;
+        // Update Variables
+        p = fma(ray.dir, vec3(t), ray.origin);
+        previousRadius = radius;
+        prevNormalEstimate = normalEstimate;
+    }
+
+    if ((t - hitdist) < RES) {
+        hitdist = t;
+        p = fma(ray.dir, vec3(t), ray.origin);
+        isOutside = int(k);
+        normal = CalculateNumericalSDFNormals(p, set1, set2, set3, set4) * isOutside;
+        materialID = SDFMATERIAL(p, set1, set2, set3, set4);
+        lightID = -1.0;
+        return true;
+    }
+    return false;
+}
+*/
 bool Intersection(
     in Ray ray,
     inout float hitdist,
@@ -1913,7 +1991,9 @@ vec4 TraceRay(in vec4 l,
     GetMaterialMix(mat, materialID);
     GetLightMix(lt, lightID);
     // Currently Every Material Has The Following Refractive Index Which Varies By Wavelength (Temporary)
-    mat.refractiveIndex = RefractiveIndexBK7Glass(l);
+    if (mat.refractiveIndex.x > 1.10) {
+        mat.refractiveIndex = RefractiveIndexBK7Glass(l);
+    }
     float refractiveIndex = GetRefractiveIndex(isOutside, mat.refractiveIndex, objectStack, objectStackSize).x;
     uint bxdfFlags = GetBXDFFlags(dot(inRay.dir, normal), mat, refractiveIndex, seed);
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
@@ -2238,12 +2318,13 @@ vec4 Scene(in ivec2 xy) {
     }
 
     if (mode == 4) {
-        if (iterations < 65) {
+        /*if (iterations < 65) {
             color.xyz = mix(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), 2.0 * min(iterations / 128.0, 0.5));
         }
         if (iterations > 64) {
             color.xyz = mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), 2.0 * (min(max(iterations / 128.0, 0.5), 1.0) - 0.5));
-        }
+            }*/
+        color.xyz = vec3(iterations / 128.0);
     }
 
     if (isUsePrevSamples) {
