@@ -22,8 +22,7 @@ precision highp float;
 #define BXDF_SPECULAR 2
 #define BXDF_TRANSMIT 4
 #define BXDF_METALLIC 8
-#define BXDF_CLEARCOAT 16
-#define BXDF_CLEAR 32
+#define BXDF_CLEAR 16
 
 const uint SHADER_LOCAL_GROUP_SIZE_X = 16;
 const uint SHADER_LOCAL_GROUP_SIZE_Y = 16;
@@ -198,6 +197,7 @@ void PCG32(inout uint seed) {
 
 float RandomFloatPCG32(inout uint seed) {
     PCG32(seed);
+    //seed = uint(mod(128300 * seed + 29382209u, 4294967295u));
     return float(seed) / 0xFFFFFFFFu;
 }
 
@@ -224,6 +224,23 @@ void SortMinMax(inout vec3 t1, inout vec3 t2) {
     vec3 temp_t2 = t2;
     t1 = min(temp_t1, temp_t2);
     t2 = max(temp_t1, temp_t2);
+}
+
+vec2 mulc(in vec2 a, in vec2 b) {
+    return vec2(a.x * b.x - a.y * b.y, a.y * b.x + a.x * b.y);
+}
+
+vec2 divc(in vec2 a, in vec2 b) {
+    return vec2(a.x * b.x + a.y * b.y, a.y * b.x - a.x * b.y) / dot(b, b);
+}
+
+vec2 sqrtc(in vec2 a) {
+    float r = length(a);
+    a /= r;
+    float x = a.x + 1.0;
+    // Take Positive Imaginary Part Of Square Root
+    a.y = (a.y < 0.0) ? -a.y : a.y;
+    return sqrt(0.5 * r / x) * vec2(x, a.y);
 }
 
 void OrthonormalBasis(inout vec3 b1, inout vec3 b2, in vec3 n) {
@@ -1556,6 +1573,47 @@ vec4 RefractiveIndexBK7Glass(in vec4 l) {
     return sqrt(n2);
 }
 
+// Reference For Complex Refractive Index Of Metals: Optical properties of metallic films for vertical-cavity optoelectronic devices
+vec2 RefractiveIndexGold(float l) {
+    // Lorentz-Drude Model For Analytical Form Of Compelex Refractive Index Of Metals
+    float E = 1239.842 / l;
+    float E2 = E * E;
+
+    float wp = 9.03;
+    float f0 = 0.760;
+    float g0 = 0.053;
+
+    float f1 = 0.024;
+    float g1 = 0.241;
+    float w1 = 0.415;
+
+    float f2 = 0.010;
+    float g2 = 0.345;
+    float w2 = 0.830;
+
+    float f3 = 0.071;
+    float g3 = 0.870;
+    float w3 = 2.969;
+
+    float f4 = 0.601;
+    float g4 = 2.494;
+    float w4 = 4.304;
+
+    float f5 = 4.384;
+    float g5 = 2.214;
+    float w5 = 13.32;
+
+    vec2 e = vec2(1.0, 0.0);
+    e -= divc(vec2(f0 * wp * wp, 0.0), vec2(E2, g0 * E));
+    e += divc(vec2(f1 * wp * wp, 0.0), vec2(w1 * w1 - E2, -g1 * E));
+    e += divc(vec2(f2 * wp * wp, 0.0), vec2(w2 * w2 - E2, -g2 * E));
+    e += divc(vec2(f3 * wp * wp, 0.0), vec2(w3 * w3 - E2, -g3 * E));
+    e += divc(vec2(f4 * wp * wp, 0.0), vec2(w4 * w4 - E2, -g4 * E));
+    e += divc(vec2(f5 * wp * wp, 0.0), vec2(w5 * w5 - E2, -g5 * E));
+    // Extinction Coefficient Is Always Taken Positive, So Make Sure To Take Square Root With Positive Imaginary Part
+    return sqrtc(e);
+}
+
 vec3 Reflect(in vec3 wi, in vec3 normal) {
     // Direction Of Normal Doesn't Matter, Whether It's Towards Or Away From Incident Direction
     return wi - 2.0 * dot(wi, normal) * normal;
@@ -1589,16 +1647,25 @@ float FresnelDielectricReflectance(in float cosi, in float eta) {
     // Here eta = Transmitted / Incidence Medium Refractive Index
     // Here When Angle Is More Than Critical Angle, Set Reflectance = 1, Which Means Total Internal Reflection
     eta = 1.0 / eta;
-    float sint2 = (1.0 - cosi * cosi) * eta * eta;
+    float sint2 = fma(-cosi, cosi, 1.0) * eta * eta;
     float R = 1.0;
     if (sint2 <= 1.0) {
         float cost = sqrt(1.0 - sint2);
         cost = (cosi < 0.0) ? -cost : cost;
-        float rParallel = (eta * cosi - cost) / (eta * cosi + cost);
-        float rPerpendicular = (cosi - eta * cost) / (cosi + eta * cost);
+        float rParallel = fma(eta, cosi, -cost) / fma(eta, cosi, cost);
+        float rPerpendicular = fma(eta, -cost, cosi) / fma(eta, cost, cosi);
         R = 0.5 * (rParallel * rParallel + rPerpendicular * rPerpendicular);
     }
     return R;
+}
+
+float FresnelConductorReflectance(in float cosi, in vec2 eta) {
+    // Here eta = Transmitted / Incidence Medium Refractive Index
+    vec2 sint2 = divc(vec2(fma(-cosi, cosi, 1.0), 0.0),  mulc(eta, eta));
+    vec2 cost = sqrtc(1.0 - sint2);
+    vec2 rParallel = divc(fma(eta, vec2(cosi), -cost), fma(eta, vec2(cosi), cost));
+    vec2 rPerpendicular = divc(fma(eta, -cost, vec2(cosi, 0.0)), fma(eta, cost, vec2(cosi, 0.0)));
+    return 0.5 * (dot(rParallel, rParallel) + dot(rPerpendicular, rPerpendicular));
 }
 
 // For Everything About Microfacet Theory, BRDF:
@@ -1656,36 +1723,36 @@ vec3 SampleMicrofacetNormal(in vec3 inDir, in vec3 normal, in float alpha, inout
     return ToWorld(nh, normal);
 }
 
-uint GetBXDFFlags(in float cosi, in material mat, in float refractiveIndex, inout uint seed) {
+uint GetBXDFFlags(in float l, in float cosi, in material mat, in float refractiveIndex, inout uint seed) {
     uint bxdfFlags = 0;
     if (mat.type == 1) {
         // Diffuse Materials
-        bxdfFlags = bxdfFlags | BXDF_DIFFUSE;
+        bxdfFlags |= BXDF_DIFFUSE;
         if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
-            bxdfFlags = bxdfFlags | BXDF_SPECULAR;
+            bxdfFlags |= BXDF_SPECULAR;
         }
         return bxdfFlags;
     }
     if (mat.type == 2) {
         // Metallic Materials
-        bxdfFlags = bxdfFlags | (BXDF_SPECULAR | BXDF_METALLIC);
+        bxdfFlags |= BXDF_METALLIC | BXDF_SPECULAR;
         return bxdfFlags;
     }
     if (mat.type == 3) {
         // Dielectric Materials
         // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
         /*if (isTotalInternalReflection(cosi, refractiveIndex)) {
-            bxdfFlags = bxdfFlags | BXDF_SPECULAR;
+            bxdfFlags |= BXDF_SPECULAR;
         } else {
-            bxdfFlags = bxdfFlags | BXDF_TRANSMIT;
+            bxdfFlags |= BXDF_TRANSMIT;
         }*/
         if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
-            bxdfFlags = bxdfFlags | BXDF_SPECULAR;
+            bxdfFlags |= BXDF_SPECULAR;
         } else {
-            bxdfFlags = bxdfFlags | BXDF_TRANSMIT;
+            bxdfFlags |= BXDF_TRANSMIT;
         }
         // For Refractive Index -> 1, Even The Roughness Becomes Insignificant, Hence Ray Passes Through Without Any Deviation
-        bxdfFlags = (abs(refractiveIndex - 1.0) < 1e-4) ? (bxdfFlags | BXDF_CLEAR) : bxdfFlags;
+        bxdfFlags |= (abs(refractiveIndex - 1.0) < 1e-4) ? BXDF_CLEAR : 0;
         return bxdfFlags;
     }
     return bxdfFlags;
@@ -1743,8 +1810,12 @@ vec4 EvaluateBXDF(
         }
     }
     if (bool(bxdfFlags & BXDF_METALLIC)) {
-        // Absorption Of Wavelengths From The Metal
-        eval *= spectra;
+        // Conductor / Metal Reflects And Absorbs Based On It's Complex Refractive Index
+        float costhetai = dot(-inDir, normal);
+        eval *= vec4(FresnelConductorReflectance(costhetai, RefractiveIndexGold(l.x)),
+                    FresnelConductorReflectance(costhetai, RefractiveIndexGold(l.y)),
+                    FresnelConductorReflectance(costhetai, RefractiveIndexGold(l.z)),
+                    FresnelConductorReflectance(costhetai, RefractiveIndexGold(l.w)));
     }
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         // Assumes dot(inDir, normal) < 0 and dot(outDir, normal) < 0
@@ -1995,12 +2066,12 @@ vec4 TraceRay(in vec4 l,
         mat.refractiveIndex = RefractiveIndexBK7Glass(l);
     }
     float refractiveIndex = GetRefractiveIndex(isOutside, mat.refractiveIndex, objectStack, objectStackSize).x;
-    uint bxdfFlags = GetBXDFFlags(dot(inRay.dir, normal), mat, refractiveIndex, seed);
+    uint bxdfFlags = GetBXDFFlags(l.x, dot(-inRay.dir, normal), mat, refractiveIndex, seed);
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         UpdateObjectStack(isOutside, objectID, materialID, objectStack, objectStackSize);
     }
-    // Currently We Terminate Other Wavelengths Of Any Ray That Didn't Have Diffuse Interaction (Temporary)
-    if (bool(bxdfFlags & BXDF_SPECULAR) || bool(bxdfFlags & BXDF_TRANSMIT)) {
+    // Currently We Terminate Other Wavelengths Of Any Ray That Transmit Light
+    if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         isTerminateOthers = true;
     }
     Ray outRay = inRay;
@@ -2035,6 +2106,7 @@ vec4 TraceRay(in vec4 l,
         inRay = outRay;
     }
     else {
+        //radiance = 0.3 * SpectralPowerDistribution(l, 450.0, 7.0, 0);
         isTerminate = true;
     }
     return radiance;
