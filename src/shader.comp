@@ -13,6 +13,7 @@ precision highp float;
 #define TWOBYTHREE 0.666666666
 #define MAX_OBJECTS_SIZE 1024
 #define MAX_SDFS_SIZE 768
+#define MAX_SPECTRA_SIZE 128
 #define MAX_MATERIALS_SIZE 782
 #define MAX_LIGHTS_SIZE 128
 #define MAX_LIGHTIDS_SIZE 64
@@ -33,6 +34,7 @@ layout(set = 0, binding = 0, std430) uniform ubo {
     float numObjects[7];
     float objects[MAX_OBJECTS_SIZE];
     float sdfs[MAX_SDFS_SIZE];
+    float spectra[MAX_SPECTRA_SIZE];
     float materials[MAX_MATERIALS_SIZE];
     float lights[MAX_LIGHTS_SIZE];
     float lightIDs[MAX_LIGHTIDS_SIZE];
@@ -142,8 +144,15 @@ struct sdf {
     vec3 size;
 };
 
+struct spectrum {
+    bool isInvert;
+    float peakWavelength;
+    float sigma;
+    float magnitude;
+};
+
 struct material {
-    vec4 spectrum;
+    float spectrumID;
     float roughness;
     vec4 refractiveIndex;
     int type;
@@ -338,16 +347,22 @@ void UnpackSDF(inout sdf object, in int index) {
     object.size = vec3(sdfs[index + 3], sdfs[index + 4], sdfs[index + 5]);
 }
 
+void UnpackSpectrum(inout spectrum spec, in int index) {
+    // Unpack Spectrum From Spectra Array
+    index *= 4;
+    spec.isInvert = int(spectra[index]) != 0;
+    spec.peakWavelength = spectra[index + 1];
+    spec.sigma = spectra[index + 2];
+    spec.magnitude = spectra[index + 3];
+}
+
 void UnpackMaterial(inout material mat, in int index) {
     // Unpack Material From Materials Array
-    index *= 7;
-    mat.spectrum.x = materials[index];
-    mat.spectrum.y = materials[index + 1];
-    mat.spectrum.z = materials[index + 2];
-    mat.spectrum.w = materials[index + 3];
-    mat.roughness = materials[index + 4];
-    mat.refractiveIndex = vec4(materials[index + 5]);
-    mat.type = int(materials[index + 6]);
+    index *= 4;
+    mat.spectrumID = materials[index] - 1.0;
+    mat.roughness = materials[index + 1];
+    mat.refractiveIndex = vec4(materials[index + 2]);
+    mat.type = int(materials[index + 3]);
 }
 
 void UnpackLight(inout light lt, in int index) {
@@ -372,10 +387,7 @@ void GetMaterialMix(inout material mat, in float materialID) {
     UnpackMaterial(material2, int(ceil(materialID)));
 
     float x = materialID - floor(materialID);
-    mat.spectrum.x = mix(material1.spectrum.x, material2.spectrum.x, x);
-    mat.spectrum.y = mix(material1.spectrum.y, material2.spectrum.y, x);
-    mat.spectrum.z = mix(material1.spectrum.z, material2.spectrum.z, x);
-    mat.spectrum.w = mix(material1.spectrum.w, material2.spectrum.w, x);
+    mat.spectrumID = mix(material1.spectrumID, material2.spectrumID, x);
     mat.roughness = mix(material1.roughness, material2.roughness, x);
     mat.refractiveIndex = mix(material1.refractiveIndex, material2.refractiveIndex, x);
     // Combining Different Material Types Is Not Allowed!
@@ -1579,6 +1591,7 @@ vec2 RefractiveIndexGold(float l) {
     float E = 1239.842 / l;
     float E2 = E * E;
 
+    // Plasma Energy Of The Given Metal
     float wp = 9.03;
     float f0 = 0.760;
     float g0 = 0.053;
@@ -1610,6 +1623,42 @@ vec2 RefractiveIndexGold(float l) {
     e += divc(vec2(f3 * wp * wp, 0.0), vec2(w3 * w3 - E2, -g3 * E));
     e += divc(vec2(f4 * wp * wp, 0.0), vec2(w4 * w4 - E2, -g4 * E));
     e += divc(vec2(f5 * wp * wp, 0.0), vec2(w5 * w5 - E2, -g5 * E));
+    // Extinction Coefficient Is Always Taken Positive, So Make Sure To Take Square Root With Positive Imaginary Part
+    return sqrtc(e);
+}
+
+vec2 RefractiveIndexCopper(float l) {
+    // Lorentz-Drude Model For Analytical Form Of Compelex Refractive Index Of Metals
+    float E = 1239.842 / l;
+    float E2 = E * E;
+
+    // Plasma Energy Of The Given Metal
+    float wp = 10.83;
+    float f0 = 0.575;
+    float g0 = 0.030;
+
+    float f1 = 0.061;
+    float g1 = 0.378;
+    float w1 = 0.291;
+
+    float f2 = 0.104;
+    float g2 = 1.056;
+    float w2 = 2.957;
+
+    float f3 = 0.723;
+    float g3 = 3.213;
+    float w3 = 5.300;
+
+    float f4 = 0.638;
+    float g4 = 4.305;
+    float w4 = 11.18;
+
+    vec2 e = vec2(1.0, 0.0);
+    e -= divc(vec2(f0 * wp * wp, 0.0), vec2(E2, g0 * E));
+    e += divc(vec2(f1 * wp * wp, 0.0), vec2(w1 * w1 - E2, -g1 * E));
+    e += divc(vec2(f2 * wp * wp, 0.0), vec2(w2 * w2 - E2, -g2 * E));
+    e += divc(vec2(f3 * wp * wp, 0.0), vec2(w3 * w3 - E2, -g3 * E));
+    e += divc(vec2(f4 * wp * wp, 0.0), vec2(w4 * w4 - E2, -g4 * E));
     // Extinction Coefficient Is Always Taken Positive, So Make Sure To Take Square Root With Positive Imaginary Part
     return sqrtc(e);
 }
@@ -1774,7 +1823,9 @@ vec4 EvaluateBXDF(
     // Rendering Equation Intergral:
     // Out-Radiance = Integral Of [BXDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
     vec4 eval = vec4(0.0);
-    vec4 spectra = mat.spectrum.w * SpectralPowerDistribution(l, mat.spectrum.y, mat.spectrum.z, int(mat.spectrum.x));
+    spectrum spec;
+    UnpackSpectrum(spec, int(mat.spectrumID));
+    vec4 spectra = spec.magnitude * SpectralPowerDistribution(l, spec.peakWavelength, spec.sigma, int(spec.isInvert));
     if (bool(bxdfFlags & BXDF_DIFFUSE)) {
         // spectra Is Assumed To Be The Reflectance Of Single-Scattering BRDF
         if (mat.roughness < 1e-3) {
@@ -2147,7 +2198,9 @@ void Albedo(inout vec4 radiance, in vec4 l, in float hitdist, in float materialI
         radiance = vec4(1.0);
         return;
     }
-    radiance = mat.spectrum.w * SpectralPowerDistribution(l, mat.spectrum.y, mat.spectrum.z, int(mat.spectrum.x));
+    spectrum spec;
+    UnpackSpectrum(spec, int(mat.spectrumID));
+    radiance = spec.magnitude * SpectralPowerDistribution(l, spec.peakWavelength, spec.sigma, int(spec.isInvert));
 }
 
 void Accumulate(in vec3 inColor, inout vec3 outColor, in float temporalAccumulateAmount) {

@@ -41,6 +41,7 @@ const int TONEMAP = 3; // 0 - None,  1 - Reinhard, 2 - ACES Film, 3 - ACES Fitte
 //#define LAUNCHFROMEXECUTABLES
 #define MAX_OBJECTS_SIZE 1024
 #define MAX_SDFS_SIZE 768
+#define MAX_SPECTRA_SIZE 128
 #define MAX_MATERIALS_SIZE 782
 #define MAX_LIGHTS_SIZE 128
 #define MAX_LIGHTIDS_SIZE 64
@@ -161,8 +162,16 @@ struct sdf {
 	std::string glsl;
 };
 
+struct spectrum {
+    bool isInvert;
+    float peakWavelength;
+    float sigma;
+    float magnitude;
+};
+
 struct material {
-	float spectrum[4];
+    float value;
+    int spectrumID;
 	float roughness;
 	float refractiveIndex;
 	int type;
@@ -189,6 +198,7 @@ struct UniformBufferObject {
 	float numObjects[7];
 	float packedObjects[MAX_OBJECTS_SIZE];
 	float packedSdfs[MAX_SDFS_SIZE];
+	float packedSpectra[MAX_SPECTRA_SIZE];
 	float packedMaterials[MAX_MATERIALS_SIZE];
 	float packedLights[MAX_LIGHTS_SIZE];
 	float packedLightIDs[MAX_LIGHTIDS_SIZE];
@@ -1308,6 +1318,7 @@ private:
 	std::vector<lens> lenses;
 	std::vector<cyclide> cyclides;
 	std::vector<sdf> sdfs;
+	std::vector<spectrum> spectra;
 	std::vector<material> materials;
 	std::vector<light> lights;
 
@@ -1315,6 +1326,7 @@ private:
 	int shotSelection = 0;
 	int objectSelection = 0;
 	int sdfSelection = 0;
+	int spectrumSelection = 0;
 	int materialSelection = 0;
 	int lightSelection = 0;
 
@@ -2876,12 +2888,17 @@ private:
 			sdfs[i].glsl = scene["sdf"][i]["glsl"];
 		}
 
+		spectra.resize(scene["spectrum"].size());
+		for (size_t i = 0; i < spectra.size(); i++) {
+            spectra[i].isInvert = scene["spectrum"][i]["isInvert"];
+            spectra[i].peakWavelength = scene["spectrum"][i]["peakWavelength"];
+            spectra[i].sigma = scene["spectrum"][i]["sigma"];
+            spectra[i].magnitude = scene["spectrum"][i]["magnitude"];
+		}
+
 		materials.resize(scene["material"].size());
 		for (size_t i = 0; i < materials.size(); i++) {
-		    materials[i].spectrum[0] = (float)scene["material"][i]["spectrum"]["isInvert"];
-			materials[i].spectrum[1] = scene["material"][i]["spectrum"]["peakWavelength"];
-			materials[i].spectrum[2] = scene["material"][i]["spectrum"]["sigma"];
-			materials[i].spectrum[3] = scene["material"][i]["spectrum"]["magnitude"];
+			materials[i].spectrumID = scene["material"][i]["spectrumID"];
 			materials[i].roughness = scene["material"][i]["roughness"];
 			materials[i].refractiveIndex = scene["material"][i]["refractiveIndex"];
 			if (scene["material"][i]["type"] == "diffuse") {
@@ -3025,11 +3042,15 @@ private:
 			scene["sdf"][i]["glsl"] = sdfs[i].glsl;
 		}
 
+		for (size_t i = 0; i < spectra.size(); i++) {
+		    scene["spectrum"][i]["isInvert"] = spectra[i].isInvert;
+			scene["spectrum"][i]["peakWavelength"] = RoundDecimal((double)spectra[i].peakWavelength, 1e5);
+			scene["spectrum"][i]["sigma"] = RoundDecimal((double)spectra[i].sigma, 1e5);
+			scene["spectrum"][i]["magnitude"] = RoundDecimal((double)spectra[i].magnitude, 1e5);
+		}
+
 		for (size_t i = 0; i < materials.size(); i++) {
-		    scene["material"][i]["spectrum"]["isInvert"] = (bool)materials[i].spectrum[0];
-			scene["material"][i]["spectrum"]["peakWavelength"] = RoundDecimal((double)materials[i].spectrum[1], 1e5);
-			scene["material"][i]["spectrum"]["sigma"] = RoundDecimal((double)materials[i].spectrum[2], 1e5);
-			scene["material"][i]["spectrum"]["magnitude"] = RoundDecimal((double)materials[i].spectrum[3], 1e5);
+			scene["material"][i]["spectrumID"] = materials[i].spectrumID;
 			scene["material"][i]["roughness"] = RoundDecimal((double)materials[i].roughness, 1e5);
 			scene["material"][i]["refractiveIndex"] = RoundDecimal((double)materials[i].refractiveIndex, 1e5);
 			if (materials[i].type == 1) {
@@ -3137,7 +3158,8 @@ float sdfmaterial(in vec3 p)
     return 0.0;
 })"
 		};
-		static material newMaterial = { { 550.0f, 100.0f, 0, 1.0f }, 1.0f, 1.0f, 1 };
+		static spectrum newSpectrum = { 0, 550.0f, 100.0f, 1.0f };
+		static material newMaterial = { 1.0f, 0, 1.0f, 1.0f, 1 };
 		static light newLight = { { 5500.0f, 1.0f } };
 
 		static std::vector<float> spectrumGraph{};
@@ -3236,7 +3258,7 @@ float sdfmaterial(in vec3 p)
 			}
 			ImGui::Separator();
 
-			if (ImGui::CollapsingHeader("Camera Shot")) {
+			if (ImGui::CollapsingHeader("Camera Shots")) {
 			    int numShots = (int)cameraShots.size();
 
     			if (ImGui::BeginTable("Camera Shots Table", 1)) {
@@ -3287,8 +3309,8 @@ float sdfmaterial(in vec3 p)
 				int numBoxes = (int)boxes.size();
 				int numLenses = (int)lenses.size();
 				int numCyclides = (int)cyclides.size();
-
 				int id = objectSelection;
+
 				if (IsInRange(id, 0, numSpheres - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Sphere %i", id + 1);
 					isUpdateUBO |= ImGui::DragFloat3("Position", spheres[id].pos, 0.01f);
@@ -3296,16 +3318,16 @@ float sdfmaterial(in vec3 p)
 					isUpdateUBO |= ImGui::DragInt("Material ID", &spheres[id].materialID, 0.02f, 1, numMaterials);
 					isUpdateUBO |= ImGui::DragInt("Light ID", &spheres[id].lightID, 0.02f, 0, numLights);
 				}
-
 				id -= numSpheres;
+
 				if (IsInRange(id, 0, numPlanes - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Plane %i", id + 1);
 					isUpdateUBO |= ImGui::DragFloat3("Position", planes[id].pos, 0.01f);
 					isUpdateUBO |= ImGui::DragInt("Material ID", &planes[id].materialID, 0.02f, 1, numMaterials);
 					isUpdateUBO |= ImGui::DragInt("Light ID", &planes[id].lightID, 0.02f, 0, numLights);
 				}
-
 				id -= numPlanes;
+
 				if (IsInRange(id, 0, numBoxes - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Box %i", id + 1);
 					isUpdateUBO |= ImGui::DragFloat3("Position", boxes[id].pos, 0.01f);
@@ -3314,8 +3336,8 @@ float sdfmaterial(in vec3 p)
 					isUpdateUBO |= ImGui::DragInt("Material ID", &boxes[id].materialID, 0.02f, 1, numMaterials);
 					isUpdateUBO |= ImGui::DragInt("Light ID", &boxes[id].lightID, 0.02f, 0, numLights);
 				}
-
 				id -= numBoxes;
+
 				if (IsInRange(id, 0, numLenses - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Lens %i", id + 1);
 					isUpdateUBO |= ImGui::DragFloat3("Position", lenses[id].pos, 0.01f);
@@ -3327,8 +3349,8 @@ float sdfmaterial(in vec3 p)
 					isUpdateUBO |= ImGui::DragInt("Material ID", &lenses[id].materialID, 0.02f, 1, numMaterials);
 					isUpdateUBO |= ImGui::DragInt("Light ID", &lenses[id].lightID, 0.02f, 0, numLights);
 				}
-
 				id -= numLenses;
+
 				if (IsInRange(id, 0, numCyclides - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Cyclide %i", id + 1);
 					isUpdateUBO |= ImGui::DragFloat3("Position", cyclides[id].pos, 0.01f);
@@ -3342,7 +3364,6 @@ float sdfmaterial(in vec3 p)
 					isUpdateUBO |= ImGui::DragInt("Material ID", &cyclides[id].materialID, 0.02f, 1, numMaterials);
 					isUpdateUBO |= ImGui::DragInt("Light ID", &cyclides[id].lightID, 0.02f, 0, numLights);
 				}
-
 				id -= numCyclides;
 
 				ImGui::Separator();
@@ -3361,79 +3382,76 @@ float sdfmaterial(in vec3 p)
 
 				if (ImGui::Button("Add New Sphere", ImVec2(303 * scale, 0))) {
 					spheres.push_back(newSphere);
-
 					objectSelection = numSpheres;
 					isUpdateUBO = true;
 				}
 
 				if (ImGui::Button("Add New Plane", ImVec2(303 * scale, 0))) {
 					planes.push_back(newPlane);
-
 					objectSelection = numSpheres + numPlanes;
 					isUpdateUBO = true;
 				}
 
 				if (ImGui::Button("Add New Box", ImVec2(303 * scale, 0))) {
 					boxes.push_back(newBox);
-
 					objectSelection = numSpheres + numPlanes + numBoxes;
 					isUpdateUBO = true;
 				}
 
 				if (ImGui::Button("Add New Lens", ImVec2(303 * scale, 0))) {
 					lenses.push_back(newLens);
-
 					objectSelection = numSpheres + numPlanes + numBoxes + numLenses;
 					isUpdateUBO = true;
 				}
 
 				if (ImGui::Button("Add New Cyclide", ImVec2(303 * scale, 0))) {
 					cyclides.push_back(newCyclide);
-
 					objectSelection = numSpheres + numPlanes + numBoxes + numLenses + numCyclides;
 					isUpdateUBO = true;
 				}
 
 				if (ImGui::Button("Delete Object", ImVec2(303 * scale, 0))) {
 					id = objectSelection;
+
 					if (IsInRange(id, 0, numSpheres - 1)) {
 						spheres.erase(std::next(spheres.begin(), id));
 						if (objectSelection > 0) {
 							objectSelection--;
 						}
 					}
-
 					id -= numSpheres;
+
 					if (IsInRange(id, 0, numPlanes - 1)) {
 						planes.erase(std::next(planes.begin(), id));
 						if (objectSelection > 0) {
 							objectSelection--;
 						}
 					}
-
 					id -= numPlanes;
+
 					if (IsInRange(id, 0, numBoxes - 1)) {
 						boxes.erase(std::next(boxes.begin(), id));
 						if (objectSelection > 0) {
 							objectSelection--;
 						}
 					}
-
 					id -= numBoxes;
+
 					if (IsInRange(id, 0, numLenses - 1)) {
 						lenses.erase(std::next(lenses.begin(), id));
 						if (objectSelection > 0) {
 							objectSelection--;
 						}
 					}
-
 					id -= numLenses;
+
 					if(IsInRange(id, 0, numCyclides - 1)) {
 						cyclides.erase(std::next(cyclides.begin(), id));
 						if (objectSelection > 0) {
 							objectSelection--;
 						}
 					}
+					id -= numCyclides;
 
 					isUpdateUBO = true;
 				}
@@ -3445,15 +3463,13 @@ float sdfmaterial(in vec3 p)
 			    ImGui::PushID("SDFs");
 				int numSDFs = (int)sdfs.size();
 
-				int id = sdfSelection;
-				if (IsInRange(id, 0, numSDFs - 1)) {
-					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "SDF %i", id + 1);
-					isUpdateUBO |= ImGui::DragFloat3("Position", sdfs[id].pos, 0.01f);
-					isUpdateUBO |= ImGui::DragFloat3("Bounding Box Size", sdfs[id].size, 0.01f, 0.0f, 1e7f);
+				if (IsInRange(sdfSelection, 0, numSDFs - 1)) {
+					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "SDF %i", sdfSelection + 1);
+					isUpdateUBO |= ImGui::DragFloat3("Position", sdfs[sdfSelection].pos, 0.01f);
+					isUpdateUBO |= ImGui::DragFloat3("Bounding Box Size", sdfs[sdfSelection].size, 0.01f, 0.0f, 1e7f);
 					isLoadSDF |= ImGui::Button("Change SDF", ImVec2(303 * scale, 0));
 					isSaveSDF |= ImGui::Button("Save SDF", ImVec2(303 * scale, 0));
 				}
-
 				ImGui::Separator();
 
 				if (ImGui::BeginTable("SDFs Table", 1)) {
@@ -3466,58 +3482,102 @@ float sdfmaterial(in vec3 p)
 
 				if (ImGui::Button("Add New SDF", ImVec2(303 * scale, 0))) {
 					sdfs.push_back(newSDF);
-
 					sdfSelection = numSDFs;
 					isUpdateUBO = true;
 					isRecompile = true;
 				}
 
 				if (ImGui::Button("Delete SDF", ImVec2(303 * scale, 0))) {
-					id = sdfSelection;
-					if (IsInRange(id, 0, numSDFs - 1)) {
-						sdfs.erase(std::next(sdfs.begin(), id));
+					if (IsInRange(sdfSelection, 0, numSDFs - 1)) {
+						sdfs.erase(std::next(sdfs.begin(), sdfSelection));
 						if (sdfSelection > 0) {
 							sdfSelection--;
 						}
+						isUpdateUBO = true;
+						isRecompile = true;
 					}
-
-					isUpdateUBO = true;
-					isRecompile = true;
 				}
 				ImGui::PopID();
 			}
 			ImGui::Separator();
 
-			if (ImGui::CollapsingHeader("Materials")) {
-				if (IsInRange(materialSelection, 0, numMaterials - 1)) {
-					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Material %i", materialSelection + 1);
-					ImGui::PushID("Materials");
-					if (materials[materialSelection].type != 3) {
-					    ImGui::Text("Reflectance");
-					} else {
-					    ImGui::Text("Absorption Coefficient");
-					}
+			int numSpectra = (int)spectra.size();
 
+			if (ImGui::CollapsingHeader("Spectra")) {
+			    ImGui::PushID("Spectra");
+			    if (IsInRange(spectrumSelection, 0, numSpectra - 1)) {
+				    ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Spectrum %i", spectrumSelection + 1);
 					spectrumGraph.clear();
 					for (int i = 1; i < 101; i++) {
 						float x = 0.01f * float(i) * 330.0f + 390.0f;
-						spectrumGraph.push_back(materials[materialSelection].spectrum[3] * SpectralPowerDistribution(x,
-						materials[materialSelection].spectrum[1], materials[materialSelection].spectrum[2], materials[materialSelection].spectrum[0]));
+						spectrumGraph.push_back(spectra[spectrumSelection].magnitude * SpectralPowerDistribution(x,
+						spectra[spectrumSelection].peakWavelength, spectra[spectrumSelection].sigma, (float)spectra[spectrumSelection].isInvert));
 					}
 					ImGui::PlotLines("", spectrumGraph.data(), (int)spectrumGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303 * scale, 100 * scale));
-					bool isInvertBool;
-					isInvertBool = (bool)materials[materialSelection].spectrum[0];
-					isUpdateUBO |= ImGui::Checkbox("Invert", &isInvertBool);
-					materials[materialSelection].spectrum[0] = (float)isInvertBool;
-					isUpdateUBO |= ImGui::DragFloat("Peak Lambda", &materials[materialSelection].spectrum[1], 1.0f, 0.0f, 1200.0f);
-					isUpdateUBO |= ImGui::DragFloat("Sigma", &materials[materialSelection].spectrum[2], 0.5f, 0.0f, 100.0f);
-					isUpdateUBO |= ImGui::DragFloat("Magnitude", &materials[materialSelection].spectrum[3], 0.01f, 0.0f, 1.0f);
-					if ((materials[materialSelection].type != 3) && (materials[materialSelection].spectrum[3] > 1.0f)) {
-					    materials[materialSelection].spectrum[3] = 1.0f;
+					isUpdateUBO |= ImGui::Checkbox("Invert", &spectra[spectrumSelection].isInvert);
+					isUpdateUBO |= ImGui::DragFloat("Peak Lambda", &spectra[spectrumSelection].peakWavelength, 1.0f, 0.0f, 1200.0f);
+					isUpdateUBO |= ImGui::DragFloat("Sigma", &spectra[spectrumSelection].sigma, 0.5f, 0.0f, 100.0f);
+					isUpdateUBO |= ImGui::DragFloat("Magnitude", &spectra[spectrumSelection].magnitude, 0.01f, 0.0f, 1.0f);
+				}
+				ImGui::Separator();
+
+				if (ImGui::BeginTable("Spectra Table", 1)) {
+					ImGui::TableSetupColumn("Spectrum");
+					ImGui::TableHeadersRow();
+					ItemsTable("Spectrum ", spectrumSelection, 0, numSpectra, true);
+					ImGui::EndTable();
+				}
+				ImGui::Separator();
+
+				if (ImGui::Button("Add New Spectrum", ImVec2(303 * scale, 0))) {
+					spectra.push_back(newSpectrum);
+					spectrumSelection = numSpectra;
+					isUpdateUBO = true;
+				}
+
+				if (ImGui::Button("Duplicate Spectrum", ImVec2(303 * scale, 0))) {
+				    spectra.push_back(spectra[spectrumSelection]);
+					spectrumSelection = numSpectra;
+					isUpdateUBO = true;
+				}
+
+				if (ImGui::Button("Delete Spectrum", ImVec2(303 * scale, 0))) {
+					if (IsInRange(spectrumSelection, 0, numSpectra - 1)) {
+						spectra.erase(std::next(spectra.begin(), spectrumSelection));
+						for (material& material : materials) {
+							if ((material.spectrumID > spectrumSelection) && (material.spectrumID > 1)) {
+								material.spectrumID--;
+							}
+						}
+						if (spectrumSelection > 0) {
+							spectrumSelection--;
+						}
+						isUpdateUBO = true;
 					}
+				}
+				ImGui::PopID();
+			}
+
+			if (ImGui::CollapsingHeader("Materials")) {
+			    ImGui::PushID("Materials");
+				if (IsInRange(materialSelection, 0, numMaterials - 1)) {
+					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Material %i", materialSelection + 1);
+					std::string label;
+					label = "NULL";
+					switch(materials[materialSelection].type) {
+					    case 1:
+							label = "Reflectance";
+							break;
+						case 2:
+						    label = "Extinction Coefficient";
+							break;
+						case 3:
+						    label = "Absorption Coefficient";
+							break;
+					}
+					isUpdateUBO |= ImGui::DragInt(label.data(), &materials[materialSelection].spectrumID, 0.02f, 1, numSpectra);
 					isUpdateUBO |= ImGui::DragFloat("Roughness", &materials[materialSelection].roughness, 0.005f, 0.0f, 1.0f, "%.3f");
 					isUpdateUBO |= ImGui::DragFloat("Refractive Index", &materials[materialSelection].refractiveIndex, 0.01f, 1.0f, 3.0f, "%.2f");
-					std::string label;
 					label = "NULL";
 					switch(materials[materialSelection].type) {
 					    case 1:
@@ -3531,7 +3591,6 @@ float sdfmaterial(in vec3 p)
 							break;
 					}
 					isUpdateUBO |= ImGui::SliderInt("Type", &materials[materialSelection].type, 1, 3, label.data());
-					ImGui::PopID();
 				}
 				ImGui::Separator();
 
@@ -3543,73 +3602,62 @@ float sdfmaterial(in vec3 p)
 				}
 				ImGui::Separator();
 
-				if (ImGui::Button("Add New Material")) {
+				if (ImGui::Button("Add New Material", ImVec2(303 * scale, 0))) {
 					materials.push_back(newMaterial);
-
 					materialSelection = numMaterials;
 					isUpdateUBO = true;
 				}
 
-				if (ImGui::Button("Delete Material")) {
+				if (ImGui::Button("Delete Material", ImVec2(303 * scale, 0))) {
 					if (IsInRange(materialSelection, 0, numMaterials - 1)) {
 						materials.erase(std::next(materials.begin(), materialSelection));
-
 						for (sphere& sphere : spheres) {
 							if ((sphere.materialID > materialSelection) && (sphere.materialID > 1)) {
 								sphere.materialID--;
 							}
 						}
-
 						for (plane& plane : planes) {
 							if ((plane.materialID > materialSelection) && (plane.materialID > 1)) {
 								plane.materialID--;
 							}
 						}
-
 						for (box& box : boxes) {
 							if ((box.materialID > materialSelection) && (box.materialID > 1)) {
 								box.materialID--;
 							}
 						}
-
 						for (lens& lens : lenses) {
 							if ((lens.materialID > materialSelection) && (lens.materialID > 1)) {
 								lens.materialID--;
 							}
 						}
-
 						for (cyclide& cyclide : cyclides) {
 							if ((cyclide.materialID > materialSelection) && (cyclide.materialID > 1)) {
 								cyclide.materialID--;
 							}
 						}
-
 						if (materialSelection > 0) {
 							materialSelection--;
 						}
+						isUpdateUBO = true;
 					}
-
-					isUpdateUBO = true;
 				}
+				ImGui::PopID();
 			}
 
 			if (ImGui::CollapsingHeader("Lights")) {
+			    ImGui::PushID("Emission");
 				if (IsInRange(lightSelection, 0, numLights - 1)) {
 					ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Light %i", lightSelection + 1);
-
 					ImGui::Text("Emission");
-					ImGui::PushID("Emission");
-
 					spectrumGraph.clear();
 					for (int i = 1; i < 101; i++) {
 						float x = float(i) * 12e-9f;
 						spectrumGraph.push_back(BlackBodyRadiation(x, lights[lightSelection].emission[0]) / BlackBodyRadiationPeak(lights[lightSelection].emission[0]));
 					}
-
 					ImGui::PlotLines("", spectrumGraph.data(), (int)spectrumGraph.size(), 0, NULL, 0.0f, 1.0f, ImVec2(303 * scale, 100 * scale));
 					isUpdateUBO |= ImGui::DragFloat("Temperature", &lights[lightSelection].emission[0], 5.0f, 0.0f, 1e5f);
 					isUpdateUBO |= ImGui::DragFloat("Luminosity", &lights[lightSelection].emission[1], 0.1f, 0.0f, 1e5f);
-					ImGui::PopID();
 				}
 				ImGui::Separator();
 
@@ -3621,53 +3669,47 @@ float sdfmaterial(in vec3 p)
 				}
 				ImGui::Separator();
 
-				if (ImGui::Button("Add New Light")) {
+				if (ImGui::Button("Add New Light", ImVec2(303 * scale, 0))) {
 					lights.push_back(newLight);
-
 					lightSelection = numLights;
 					isUpdateUBO = true;
 				}
 
-				if (ImGui::Button("Delete Light")) {
+				if (ImGui::Button("Delete Light", ImVec2(303 * scale, 0))) {
 					if (IsInRange(lightSelection, 0, numLights - 1)) {
 						lights.erase(std::next(lights.begin(), lightSelection));
-
 						for (sphere& sphere : spheres) {
 							if ((sphere.lightID > lightSelection) && (sphere.lightID > 1)) {
 								sphere.lightID--;
 							}
 						}
-
 						for (plane& plane : planes) {
 							if ((plane.lightID > lightSelection) && (plane.lightID > 1)) {
 								plane.lightID--;
 							}
 						}
-
 						for (box& box : boxes) {
 							if ((box.lightID > lightSelection) && (box.lightID > 1)) {
 								box.lightID--;
 							}
 						}
-
 						for (lens& lens : lenses) {
 							if ((lens.lightID > lightSelection) && (lens.lightID > 1)) {
 								lens.lightID--;
 							}
 						}
-
 						if (lightSelection > 0) {
 							lightSelection--;
 						}
+						isUpdateUBO = true;
 					}
-
-					isUpdateUBO = true;
 				}
+				ImGui::PopID();
 			}
 
 			isImGuiWindowFocused = ImGui::IsWindowFocused();
 			ImGui::End();
-			ImGui::GetFont() -> Scale = 1.0f;
+			ImGui::GetFont()->Scale = 1.0f;
 			ImGui::PopFont();
 		}
 
@@ -3985,6 +4027,7 @@ float sdfmaterial(in vec3 p)
 			std::array<float, 7> numObjects;
 			std::vector<float> objectsArray;
 			std::vector<float> sdfsArray;
+			std::vector<float> spectraArray;
 			std::vector<float> materialsArray;
 			std::vector<float> lightsArray;
 			std::vector<float> lightIDs;
@@ -4108,11 +4151,23 @@ float sdfmaterial(in vec3 p)
 				}
 			}
 
+			for (int i = 0; i < spectra.size(); i++) {
+			    spectraArray.push_back((float)spectra[i].isInvert);
+				spectraArray.push_back(spectra[i].peakWavelength);
+				spectraArray.push_back(spectra[i].sigma);
+				spectraArray.push_back(spectra[i].magnitude);
+			}
+
+			for (int i = 0;i < MAX_SPECTRA_SIZE; i++) {
+			    if (spectraArray.size() > i) {
+					ubo.packedSpectra[i] = spectraArray[i];
+				} else {
+				    ubo.packedSpectra[i] = 0.0f;
+				}
+			}
+
 			for (int i = 0; i < materials.size(); i++) {
-				materialsArray.push_back(materials[i].spectrum[0]);
-				materialsArray.push_back(materials[i].spectrum[1]);
-				materialsArray.push_back(materials[i].spectrum[2]);
-				materialsArray.push_back(materials[i].spectrum[3]);
+				materialsArray.push_back((float)materials[i].spectrumID);
 				materialsArray.push_back(materials[i].roughness);
 				materialsArray.push_back(materials[i].refractiveIndex);
 				materialsArray.push_back((float)materials[i].type);
