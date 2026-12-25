@@ -148,10 +148,10 @@ struct spectrum {
     bool isInvert;
     float peakWavelength;
     float sigma;
-    float magnitude;
 };
 
 struct material {
+    float value;
     float spectrumID;
     float roughness;
     vec4 refractiveIndex;
@@ -349,25 +349,25 @@ void UnpackSDF(inout sdf object, in int index) {
 
 void UnpackSpectrum(inout spectrum spec, in int index) {
     // Unpack Spectrum From Spectra Array
-    index *= 4;
+    index *= 3;
     spec.isInvert = int(spectra[index]) != 0;
     spec.peakWavelength = spectra[index + 1];
     spec.sigma = spectra[index + 2];
-    spec.magnitude = spectra[index + 3];
 }
 
 void UnpackMaterial(inout material mat, in int index) {
     // Unpack Material From Materials Array
-    index *= 4;
-    mat.spectrumID = materials[index] - 1.0;
-    mat.roughness = materials[index + 1];
-    mat.refractiveIndex = vec4(materials[index + 2]);
-    mat.type = int(materials[index + 3]);
+    index *= 5;
+    mat.value = materials[index];
+    mat.spectrumID = materials[index + 1] - 1.0;
+    mat.roughness = materials[index + 2];
+    mat.refractiveIndex = vec4(materials[index + 3]);
+    mat.type = int(materials[index + 4]);
 }
 
 void UnpackLight(inout light lt, in int index) {
     // Unpack Light From Lights Array
-    if (index == -1) {
+    if (index < 0) {
         lt.emission.x = 5500.0;
         lt.emission.y = 0.0;
         return;
@@ -387,11 +387,12 @@ void GetMaterialMix(inout material mat, in float materialID) {
     UnpackMaterial(material2, int(ceil(materialID)));
 
     float x = materialID - floor(materialID);
+    mat.value = mix(material1.value, material2.value, x);
     mat.spectrumID = mix(material1.spectrumID, material2.spectrumID, x);
     mat.roughness = mix(material1.roughness, material2.roughness, x);
     mat.refractiveIndex = mix(material1.refractiveIndex, material2.refractiveIndex, x);
     // Combining Different Material Types Is Not Allowed!
-    mat.type = (material1.type == material2.type) ? material1.type : 0;
+    mat.type = ((material1.type & 7) == (material2.type & 7)) ? material1.type : 0;
 }
 
 void GetLightMix(inout light lt, in float lightID) {
@@ -1543,7 +1544,7 @@ float iE_Fu(in float A_F, in float B_F, in float icos) {
 
 // Energy Preserving Oren-Nayer - EON Rough Diffuse BRDF
 // https://arxiv.org/pdf/2410.18026v1
-vec4 OrenNayer(in vec4 spectra, in vec3 inDir, in vec3 outDir, in vec3 normal, in float roughness) {
+vec4 OrenNayer(in vec4 spectrum, in vec3 inDir, in vec3 outDir, in vec3 normal, in float roughness) {
     // Multi-Scattering Term Is Negligible When Roughness -> 0
     // Don't Include Multi-Scattering Term For Roughness -> 0, Because Of Emerging 0 / 0 Form
     // When Roughness -> 0, Oren-Nayer Model Becomes Lambertian Model
@@ -1556,13 +1557,13 @@ vec4 OrenNayer(in vec4 spectra, in vec3 inDir, in vec3 outDir, in vec3 normal, i
     float costhetao = dot(outDir, normal);
     float s = fma(-costhetai, costhetao, dot(-inDir, outDir));
     float invt_F = (s > 0) ? (1.0 / max(costhetai, costhetao)) : 1.0;
-    vec4 f_F = spectra * (INVPI * fma(B_F, s * invt_F, A_F));
+    vec4 f_F = spectrum * (INVPI * fma(B_F, s * invt_F, A_F));
     // https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_slides_v2.pdf
     // Multi-Scattering Energy Is Accounted For By Constructing Another BRDF Distribution (Any Distribution Works With This Method!)
     // Normalizing Such That Directional Albedo Of Multi-Scattering Must Be Complement Of Directional Albedo Of Single-Scattering
     // E_ss(w_o) + E_ms(w_o) = 1, Given That No Absorbtion Takes Place
-    vec4 f_F_ms = spectra * spectra * INVPI;
-    f_F_ms *= (1.0 - invE_F_avg) / (1.0 - spectra * invE_F_avg);
+    vec4 f_F_ms = spectrum * spectrum * INVPI;
+    f_F_ms *= (1.0 - invE_F_avg) / (1.0 - spectrum * invE_F_avg);
     f_F_ms *= iE_Fu(A_F, B_F, 1.0 - costhetai) * iE_Fu(A_F, B_F, 1.0 - costhetao) / invE_F_avg;
     return f_F + f_F_ms;
 }
@@ -1774,7 +1775,7 @@ vec3 SampleMicrofacetNormal(in vec3 inDir, in vec3 normal, in float alpha, inout
 
 uint GetBXDFFlags(in float l, in float cosi, in material mat, in float refractiveIndex, inout uint seed) {
     uint bxdfFlags = 0;
-    if (mat.type == 1) {
+    if ((mat.type & 7) == 1) {
         // Diffuse Materials
         bxdfFlags |= BXDF_DIFFUSE;
         if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
@@ -1782,12 +1783,12 @@ uint GetBXDFFlags(in float l, in float cosi, in material mat, in float refractiv
         }
         return bxdfFlags;
     }
-    if (mat.type == 2) {
+    if ((mat.type & 7) == 2) {
         // Metallic Materials
         bxdfFlags |= BXDF_METALLIC | BXDF_SPECULAR;
         return bxdfFlags;
     }
-    if (mat.type == 3) {
+    if ((mat.type & 7) == 3) {
         // Dielectric Materials
         // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
         /*if (isTotalInternalReflection(cosi, refractiveIndex)) {
@@ -1823,19 +1824,22 @@ vec4 EvaluateBXDF(
     // Rendering Equation Intergral:
     // Out-Radiance = Integral Of [BXDF * In-Radiance * |cos(theta_i)|] Over Whole Hemisphere w.r.t Solid Angle
     vec4 eval = vec4(0.0);
-    spectrum spec;
-    UnpackSpectrum(spec, int(mat.spectrumID));
-    vec4 spectra = spec.magnitude * SpectralPowerDistribution(l, spec.peakWavelength, spec.sigma, int(spec.isInvert));
     if (bool(bxdfFlags & BXDF_DIFFUSE)) {
-        // spectra Is Assumed To Be The Reflectance Of Single-Scattering BRDF
+        // reflectance Is Assumed To Be The Reflectance Of Single-Scattering BRDF
+        vec4 reflectance = vec4(mat.value);
+        if (bool((mat.type >> 4) & 1)) {
+            spectrum spec;
+            UnpackSpectrum(spec, int(mat.spectrumID));
+            reflectance *= SpectralPowerDistribution(l, spec.peakWavelength, spec.sigma, int(spec.isInvert));
+        }
         if (mat.roughness < 1e-3) {
             // Lambertian Diffuse BRDF - Reflectance / PI, Uniform Reflectance Across All Directions
             // Factor Of 1.0 / PI Comes Because In-Direction Integrated Over The Hemisphere,
             // The Out-Radiance / In-Radiance Should be Reflectance
-            eval = spectra * INVPI;
+            eval = reflectance * INVPI;
         } else {
             // Oren-Nayer Diffuse BRDF, Imitates The Behaviour Of Real World Surfaces
-            eval = OrenNayer(spectra, inDir, outDir, normal, mat.roughness);
+            eval = OrenNayer(reflectance, inDir, outDir, normal, mat.roughness);
         }
     }
     if (bool(bxdfFlags & BXDF_SPECULAR)) {
@@ -1902,7 +1906,13 @@ vec4 EvaluateBXDF(
         if (isOutside == -1) {
             // Beer-Lambert Law
             // Assumes Constant Optical Density Throughout The Medium
-            eval *= exp(-spectra * hitdist);
+            vec4 sigma_a = vec4(mat.value);
+            if (bool((mat.type >> 4) & 1)) {
+                spectrum spec;
+                UnpackSpectrum(spec, int(mat.spectrumID));
+                sigma_a *= SpectralPowerDistribution(l, spec.peakWavelength, spec.sigma, int(spec.isInvert));
+            }
+            eval *= exp(-sigma_a * hitdist);
         }
     }
     return eval;
@@ -2131,8 +2141,8 @@ vec4 TraceRay(in vec4 l,
         if (lt.emission.y > 0.0) {
             radiance = Emit(l, lt) * rayradiance * MISBXDFWeight;
             // Terminate The Path If The Ray Hits The Light Source
-            isTerminate = true;
-            return radiance;
+            //isTerminate = true;
+            //return radiance;
         }
         // Calculate The Next Ray's Origin And Direction
         outRay.origin = fma(inRay.dir, vec3(hitdist), inRay.origin);
@@ -2140,7 +2150,7 @@ vec4 TraceRay(in vec4 l,
         float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags, true);
         // Sample The Light Source Every Bounce
         // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BXDF Sampling
-        radiance = SampleLightSource(l, rayradiance, inRay, outRay, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
+        radiance += SampleLightSource(l, rayradiance, inRay, outRay, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
         // Evaluate The BXDF
         float costheta = dot(outRay.dir, normal);
         rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags) * abs(costheta) / BXDFpdf;
@@ -2193,14 +2203,20 @@ void Albedo(inout vec4 radiance, in vec4 l, in float hitdist, in float materialI
         radiance = Emit(l, lt);
         return;
     }
-    if (mat.type == 3) {
+    if ((mat.type & 7) == 3) {
         // Those Who Transmit Light, Albedo Is Taken As 1
         radiance = vec4(1.0);
         return;
     }
-    spectrum spec;
-    UnpackSpectrum(spec, int(mat.spectrumID));
-    radiance = spec.magnitude * SpectralPowerDistribution(l, spec.peakWavelength, spec.sigma, int(spec.isInvert));
+    if ((mat.type & 7) == 1) {
+        // Diffuse Reflectance
+        radiance = vec4(mat.value);
+        if (bool((mat.type >> 4) & 1)) {
+            spectrum spec;
+            UnpackSpectrum(spec, int(mat.spectrumID));
+            radiance *= SpectralPowerDistribution(l, spec.peakWavelength, spec.sigma, int(spec.isInvert));
+        }
+    }
 }
 
 void Accumulate(in vec3 inColor, inout vec3 outColor, in float temporalAccumulateAmount) {
