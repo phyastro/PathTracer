@@ -259,9 +259,8 @@
         },
         {
             "roughness": 0.1,
-            "eta": 1.4,
-            "k": {
-                "value": 1.0
+            "etatilde": {
+                "glsl": "// Reference For Complex Refractive Index Of Metals: Optical properties of metallic films for vertical-cavity optoelectronic devices\r\nvec2 ComplexRefractiveIndex(in float l) {\r\n    // Lorentz-Drude Model For Analytical Form Of Compelex Refractive Index Of Metals\r\n    float E = 1239.842 / l;\r\n    float E2 = E * E;\r\n\r\n    // Plasma Energy Of The Given Metal\r\n    float wp = 9.03;\r\n    float f0 = 0.760;\r\n    float g0 = 0.053;\r\n\r\n    float f1 = 0.024;\r\n    float g1 = 0.241;\r\n    float w1 = 0.415;\r\n\r\n    float f2 = 0.010;\r\n    float g2 = 0.345;\r\n    float w2 = 0.830;\r\n\r\n    float f3 = 0.071;\r\n    float g3 = 0.870;\r\n    float w3 = 2.969;\r\n\r\n    float f4 = 0.601;\r\n    float g4 = 2.494;\r\n    float w4 = 4.304;\r\n\r\n    float f5 = 4.384;\r\n    float g5 = 2.214;\r\n    float w5 = 13.32;\r\n\r\n    vec2 e = vec2(1.0, 0.0);\r\n    e -= divc(vec2(f0 * wp * wp, 0.0), vec2(E2, g0 * E));\r\n    e += divc(vec2(f1 * wp * wp, 0.0), vec2(w1 * w1 - E2, -g1 * E));\r\n    e += divc(vec2(f2 * wp * wp, 0.0), vec2(w2 * w2 - E2, -g2 * E));\r\n    e += divc(vec2(f3 * wp * wp, 0.0), vec2(w3 * w3 - E2, -g3 * E));\r\n    e += divc(vec2(f4 * wp * wp, 0.0), vec2(w4 * w4 - E2, -g4 * E));\r\n    e += divc(vec2(f5 * wp * wp, 0.0), vec2(w5 * w5 - E2, -g5 * E));\r\n    // Extinction Coefficient Is Always Taken Positive, So Make Sure To Take Square Root With Positive Imaginary Part\r\n    return sqrtc(e);\r\n}\r\n"
             },
             "type": "metallic"
         },

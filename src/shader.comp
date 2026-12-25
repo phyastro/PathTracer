@@ -154,7 +154,7 @@ struct material {
     float value;
     float spectrumID;
     float roughness;
-    vec4 refractiveIndex;
+    vec4 eta;
     int type;
 };
 
@@ -361,7 +361,7 @@ void UnpackMaterial(inout material mat, in int index) {
     mat.value = materials[index];
     mat.spectrumID = materials[index + 1] - 1.0;
     mat.roughness = materials[index + 2];
-    mat.refractiveIndex = vec4(materials[index + 3]);
+    mat.eta = vec4(materials[index + 3]);
     mat.type = int(materials[index + 4]);
 }
 
@@ -390,7 +390,7 @@ void GetMaterialMix(inout material mat, in float materialID) {
     mat.value = mix(material1.value, material2.value, x);
     mat.spectrumID = mix(material1.spectrumID, material2.spectrumID, x);
     mat.roughness = mix(material1.roughness, material2.roughness, x);
-    mat.refractiveIndex = mix(material1.refractiveIndex, material2.refractiveIndex, x);
+    mat.eta = mix(material1.eta, material2.eta, x);
     // Combining Different Material Types Is Not Allowed!
     mat.type = ((material1.type & 7) == (material2.type & 7)) ? material1.type : 0;
 }
@@ -400,25 +400,25 @@ void GetLightMix(inout light lt, in float lightID) {
     UnpackLight(lt, int(lightID));
 }
 
-vec4 GetRefractiveIndex(in int isOutside, in vec4 matRefractiveIndex, in stack objectStack[OBJECT_STACK_SIZE], in int objectStackSize) {
+vec4 GetEta(in int isOutside, in vec4 matEta, in stack objectStack[OBJECT_STACK_SIZE], in int objectStackSize) {
     // Intersection Of Two Different Refractive Index Refracting Objects Is Not Allowed
     // But Now We Can Put One Refracting Object Inside Another
     // But Note That Camera Inside A Refracting Object Won't Work Out Since We Assume Refractive Index Initially Is 1.0
-    vec4 refractiveIndex = vec4(1.0);
+    vec4 eta = vec4(1.0);
     if (isOutside == 1) {
-        vec4 prevRefractiveIndex = vec4(1.0);
+        vec4 prevEta = vec4(1.0);
         if (objectStackSize > 0) {
-            prevRefractiveIndex = vec4(materials[6 * objectStack[objectStackSize - 1].materialID + 4]);
+            prevEta = vec4(materials[6 * objectStack[objectStackSize - 1].materialID + 4]);
         }
-        refractiveIndex = matRefractiveIndex / prevRefractiveIndex;
+        eta = matEta / prevEta;
     } else {
-        vec4 nextRefractiveIndex = vec4(1.0);
+        vec4 nextEta = vec4(1.0);
         if (objectStackSize > 1) {
-            nextRefractiveIndex = vec4(materials[6 * objectStack[objectStackSize - 2].materialID + 4]);
+            nextEta = vec4(materials[6 * objectStack[objectStackSize - 2].materialID + 4]);
         }
-        refractiveIndex = nextRefractiveIndex / matRefractiveIndex;
+        eta = nextEta / matEta;
     }
-    return refractiveIndex;
+    return eta;
 }
 
 void UpdateObjectStack(in int isOutside, in int objectID, in float materialID, inout stack objectStack[OBJECT_STACK_SIZE], inout int objectStackSize) {
@@ -1544,7 +1544,7 @@ float iE_Fu(in float A_F, in float B_F, in float icos) {
 
 // Energy Preserving Oren-Nayer - EON Rough Diffuse BRDF
 // https://arxiv.org/pdf/2410.18026v1
-vec4 OrenNayer(in vec4 spectrum, in vec3 inDir, in vec3 outDir, in vec3 normal, in float roughness) {
+vec4 OrenNayer(in vec4 reflectance, in vec3 inDir, in vec3 outDir, in vec3 normal, in float roughness) {
     // Multi-Scattering Term Is Negligible When Roughness -> 0
     // Don't Include Multi-Scattering Term For Roughness -> 0, Because Of Emerging 0 / 0 Form
     // When Roughness -> 0, Oren-Nayer Model Becomes Lambertian Model
@@ -1557,13 +1557,13 @@ vec4 OrenNayer(in vec4 spectrum, in vec3 inDir, in vec3 outDir, in vec3 normal, 
     float costhetao = dot(outDir, normal);
     float s = fma(-costhetai, costhetao, dot(-inDir, outDir));
     float invt_F = (s > 0) ? (1.0 / max(costhetai, costhetao)) : 1.0;
-    vec4 f_F = spectrum * (INVPI * fma(B_F, s * invt_F, A_F));
+    vec4 f_F = reflectance * (INVPI * fma(B_F, s * invt_F, A_F));
     // https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_slides_v2.pdf
     // Multi-Scattering Energy Is Accounted For By Constructing Another BRDF Distribution (Any Distribution Works With This Method!)
     // Normalizing Such That Directional Albedo Of Multi-Scattering Must Be Complement Of Directional Albedo Of Single-Scattering
     // E_ss(w_o) + E_ms(w_o) = 1, Given That No Absorbtion Takes Place
-    vec4 f_F_ms = spectrum * spectrum * INVPI;
-    f_F_ms *= (1.0 - invE_F_avg) / (1.0 - spectrum * invE_F_avg);
+    vec4 f_F_ms = reflectance * reflectance * INVPI;
+    f_F_ms *= (1.0 - invE_F_avg) / (1.0 - reflectance * invE_F_avg);
     f_F_ms *= iE_Fu(A_F, B_F, 1.0 - costhetai) * iE_Fu(A_F, B_F, 1.0 - costhetao) / invE_F_avg;
     return f_F + f_F_ms;
 }
@@ -1587,7 +1587,7 @@ vec4 RefractiveIndexBK7Glass(in vec4 l) {
 }
 
 // Reference For Complex Refractive Index Of Metals: Optical properties of metallic films for vertical-cavity optoelectronic devices
-vec2 RefractiveIndexGold(float l) {
+vec2 RefractiveIndexGold(in float l) {
     // Lorentz-Drude Model For Analytical Form Of Compelex Refractive Index Of Metals
     float E = 1239.842 / l;
     float E2 = E * E;
@@ -1628,7 +1628,7 @@ vec2 RefractiveIndexGold(float l) {
     return sqrtc(e);
 }
 
-vec2 RefractiveIndexCopper(float l) {
+vec2 RefractiveIndexCopper(in float l) {
     // Lorentz-Drude Model For Analytical Form Of Compelex Refractive Index Of Metals
     float E = 1239.842 / l;
     float E2 = E * E;
@@ -1662,6 +1662,15 @@ vec2 RefractiveIndexCopper(float l) {
     e += divc(vec2(f4 * wp * wp, 0.0), vec2(w4 * w4 - E2, -g4 * E));
     // Extinction Coefficient Is Always Taken Positive, So Make Sure To Take Square Root With Positive Imaginary Part
     return sqrtc(e);
+}
+
+// All Complex Refractive Index Functions Are Inserted Here
+
+vec2 COMPLEXREFRACTIVEINDEX(in float l, in float materialID) {
+    vec2 etatilde = vec2(0.0);
+    // Complex Refractive Index Code Here
+
+    return etatilde;
 }
 
 vec3 Reflect(in vec3 wi, in vec3 normal) {
@@ -1773,12 +1782,12 @@ vec3 SampleMicrofacetNormal(in vec3 inDir, in vec3 normal, in float alpha, inout
     return ToWorld(nh, normal);
 }
 
-uint GetBXDFFlags(in float l, in float cosi, in material mat, in float refractiveIndex, inout uint seed) {
+uint GetBXDFFlags(in float l, in float cosi, in material mat, in float eta, inout uint seed) {
     uint bxdfFlags = 0;
     if ((mat.type & 7) == 1) {
         // Diffuse Materials
         bxdfFlags |= BXDF_DIFFUSE;
-        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
+        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, eta)) {
             bxdfFlags |= BXDF_SPECULAR;
         }
         return bxdfFlags;
@@ -1791,18 +1800,18 @@ uint GetBXDFFlags(in float l, in float cosi, in material mat, in float refractiv
     if ((mat.type & 7) == 3) {
         // Dielectric Materials
         // If Total Internal Reflection Happens, Then Don't Do Transmission, But Reflection, Hence The Corresponding BXDF
-        /*if (isTotalInternalReflection(cosi, refractiveIndex)) {
+        /*if (isTotalInternalReflection(cosi, eta)) {
             bxdfFlags |= BXDF_SPECULAR;
         } else {
             bxdfFlags |= BXDF_TRANSMIT;
         }*/
-        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, refractiveIndex)) {
+        if (RandomFloatPCG32(seed) < FresnelDielectricReflectance(cosi, eta)) {
             bxdfFlags |= BXDF_SPECULAR;
         } else {
             bxdfFlags |= BXDF_TRANSMIT;
         }
         // For Refractive Index -> 1, Even The Roughness Becomes Insignificant, Hence Ray Passes Through Without Any Deviation
-        bxdfFlags |= (abs(refractiveIndex - 1.0) < 1e-4) ? BXDF_CLEAR : 0;
+        bxdfFlags |= (abs(eta - 1.0) < 1e-4) ? BXDF_CLEAR : 0;
         return bxdfFlags;
     }
     return bxdfFlags;
@@ -1816,7 +1825,8 @@ vec4 EvaluateBXDF(
     in vec3 normal,
     in int isOutside,
     in material mat,
-    in float refractiveIndex,
+    in float materialID,
+    in float eta,
     in uint bxdfFlags
 ) {
     // Compute The Reflectance Along The Out-Direction After Reflecting From The Surface
@@ -1867,10 +1877,15 @@ vec4 EvaluateBXDF(
     if (bool(bxdfFlags & BXDF_METALLIC)) {
         // Conductor / Metal Reflects And Absorbs Based On It's Complex Refractive Index
         float costhetai = dot(-inDir, normal);
-        eval *= vec4(FresnelConductorReflectance(costhetai, RefractiveIndexGold(l.x)),
-                    FresnelConductorReflectance(costhetai, RefractiveIndexGold(l.y)),
-                    FresnelConductorReflectance(costhetai, RefractiveIndexGold(l.z)),
-                    FresnelConductorReflectance(costhetai, RefractiveIndexGold(l.w)));
+        if (((mat.type >> 3) & 3) == 0) {
+        eval *= vec4(FresnelConductorReflectance(costhetai, COMPLEXREFRACTIVEINDEX(l.x, materialID)),
+                    FresnelConductorReflectance(costhetai, COMPLEXREFRACTIVEINDEX(l.y, materialID)),
+                    FresnelConductorReflectance(costhetai, COMPLEXREFRACTIVEINDEX(l.z, materialID)),
+                    FresnelConductorReflectance(costhetai, COMPLEXREFRACTIVEINDEX(l.w, materialID)));
+        }
+        if (((mat.type >> 3) & 3) == 1) {
+            eval *= vec4(FresnelConductorReflectance(costhetai, vec2(mat.eta.x, mat.value)));
+        }
     }
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         // Assumes dot(inDir, normal) < 0 and dot(outDir, normal) < 0
@@ -1882,7 +1897,7 @@ vec4 EvaluateBXDF(
             eval = vec4(1.0);
             float alpha2 = mat.roughness * mat.roughness;
             // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
-            vec3 microfacetNormal = inDir - outDir * refractiveIndex;
+            vec3 microfacetNormal = inDir - outDir * eta;
             if (isVectorTooSmall(microfacetNormal)) {
                 microfacetNormal = inDir;
             } else {
@@ -1894,7 +1909,7 @@ vec4 EvaluateBXDF(
             float costhetao = dot(-outDir, normal);
             float costhetami = dot(-inDir, microfacetNormal);
             float costhetamo = dot(-outDir, microfacetNormal);
-            float denom = -costhetamo + refractiveIndex * costhetami;
+            float denom = -costhetamo + eta * costhetami;
             // Cook-Torrance GGX BTDF
             eval *= D(dot(microfacetNormal, normal), alpha2) * G(costhetai, costhetao, alpha2) * costhetami * costhetamo / (denom * denom * costhetai * costhetao);
             // Since We Are Doing VNDF Sampling, There Are No Backfacing Microfacet Normals,
@@ -1902,7 +1917,7 @@ vec4 EvaluateBXDF(
         }
         // Refractive Index Squared Term Appears Because The Radiance Increases When It Enters Denser Medium
         // Because The Total Solid Angle The Light Covers Gets Compressed To A Smaller Region That Is Within The Critial Angle
-        eval *= refractiveIndex * refractiveIndex;
+        eval *= eta * eta;
         if (isOutside == -1) {
             // Beer-Lambert Law
             // Assumes Constant Optical Density Throughout The Medium
@@ -1922,7 +1937,7 @@ vec3 SampleBXDF(
     in vec3 inDir,
     in vec3 normal,
     in material mat,
-    in float refractiveIndex,
+    in float eta,
     in uint bxdfFlags,
     inout uint seed
 ) {
@@ -1946,11 +1961,11 @@ vec3 SampleBXDF(
         if ((mat.roughness < 1e-3) || bool(bxdfFlags & BXDF_CLEAR)) {
             // Since BTDF Is Non-Zero Only When Outgoing Direction Is Refract(),
             // We Sample It Only In That Direction
-            outDir = Refract(inDir, normal, refractiveIndex);
+            outDir = Refract(inDir, normal, eta);
         } else {
             // Trowbrige-Reitz(GGX) VNDF Sampling For Microfacet Normals
             vec3 microfacetNormal = SampleMicrofacetNormal(inDir, normal, mat.roughness, seed);
-            outDir = Refract(inDir, microfacetNormal, refractiveIndex);
+            outDir = Refract(inDir, microfacetNormal, eta);
         }
     }
     return outDir;
@@ -1961,7 +1976,7 @@ float BXDFPDF(
     in vec3 outDir,
     in vec3 normal,
     in material mat,
-    in float refractiveIndex,
+    in float eta,
     in uint bxdfFlags,
     in bool isHeroWavelength
 ) {
@@ -1995,7 +2010,7 @@ float BXDFPDF(
         } else {
             float alpha2 = mat.roughness * mat.roughness;
             // Microfacet Normal Direction Is In The Same Side As Surface Normal => dot(microfacetNormal, normal) > 0
-            vec3 microfacetNormal = inDir - outDir * refractiveIndex;
+            vec3 microfacetNormal = inDir - outDir * eta;
             if (isVectorTooSmall(microfacetNormal)) {
                 microfacetNormal = inDir;
             } else {
@@ -2005,7 +2020,7 @@ float BXDFPDF(
             // Signs Are Such That The Quantity Is Positive (Equivalent To Taking abs())
             float costhetami = dot(-inDir, microfacetNormal);
             float costhetamo = dot(-outDir, microfacetNormal);
-            float denom = -costhetamo + refractiveIndex * costhetami;
+            float denom = -costhetamo + eta * costhetami;
             pdf = Dw(dot(-inDir, normal), costhetami, dot(microfacetNormal, normal), alpha2) * costhetami / (denom * denom);
         }
     }
@@ -2027,7 +2042,8 @@ vec4 SampleLightSource(
     in vec3 normal,
     in int isOutside,
     in material mat,
-    in float refractiveIndex,
+    in float materialID,
+    in float eta,
     in uint bxdfFlags,
     inout uint seed,
     in float BXDFpdf,
@@ -2081,7 +2097,7 @@ vec4 SampleLightSource(
                     light lt;
                     GetLightMix(lt, lightIDOut);
                     // For Every Bounce Of The Ray, We Need To Evaluate BXDF
-                    rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags) * costheta / lightpdf;
+                    rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, hitdist, normal, isOutside, mat, materialID, eta, bxdfFlags) * costheta / lightpdf;
                     return Emit(l, lt) * rayradiance * (1.0 - MISBXDFWeight);
                 }
             } else {
@@ -2123,11 +2139,11 @@ vec4 TraceRay(in vec4 l,
     GetMaterialMix(mat, materialID);
     GetLightMix(lt, lightID);
     // Currently Every Material Has The Following Refractive Index Which Varies By Wavelength (Temporary)
-    if (mat.refractiveIndex.x > 1.10) {
-        mat.refractiveIndex = RefractiveIndexBK7Glass(l);
+    if (mat.eta.x > 1.10) {
+        mat.eta = RefractiveIndexBK7Glass(l);
     }
-    float refractiveIndex = GetRefractiveIndex(isOutside, mat.refractiveIndex, objectStack, objectStackSize).x;
-    uint bxdfFlags = GetBXDFFlags(l.x, dot(-inRay.dir, normal), mat, refractiveIndex, seed);
+    float eta = GetEta(isOutside, mat.eta, objectStack, objectStackSize).x;
+    uint bxdfFlags = GetBXDFFlags(l.x, dot(-inRay.dir, normal), mat, eta, seed);
     if (bool(bxdfFlags & BXDF_TRANSMIT)) {
         UpdateObjectStack(isOutside, objectID, materialID, objectStack, objectStackSize);
     }
@@ -2146,14 +2162,14 @@ vec4 TraceRay(in vec4 l,
         }
         // Calculate The Next Ray's Origin And Direction
         outRay.origin = fma(inRay.dir, vec3(hitdist), inRay.origin);
-        outRay.dir = SampleBXDF(inRay.dir, normal, mat, refractiveIndex, bxdfFlags, seed);
-        float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, refractiveIndex, bxdfFlags, true);
+        outRay.dir = SampleBXDF(inRay.dir, normal, mat, eta, bxdfFlags, seed);
+        float BXDFpdf = BXDFPDF(inRay.dir, outRay.dir, normal, mat, eta, bxdfFlags, true);
         // Sample The Light Source Every Bounce
         // Note: Light Source Sampling Happens 1 Bounce Prior Compared To BXDF Sampling
-        radiance += SampleLightSource(l, rayradiance, inRay, outRay, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
+        radiance += SampleLightSource(l, rayradiance, inRay, outRay, hitdist, normal, isOutside, mat, materialID, eta, bxdfFlags, seed, BXDFpdf, MISBXDFWeight);
         // Evaluate The BXDF
         float costheta = dot(outRay.dir, normal);
-        rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, hitdist, normal, isOutside, mat, refractiveIndex, bxdfFlags) * abs(costheta) / BXDFpdf;
+        rayradiance *= EvaluateBXDF(l, inRay.dir, outRay.dir, hitdist, normal, isOutside, mat, materialID, eta, bxdfFlags) * abs(costheta) / BXDFpdf;
         // Russian Roulette
         // Probability Of The Ray Can Be Anything From 0 To 1
         float rayProbability = clamp(max(rayradiance.x, max(rayradiance.y, max(rayradiance.z, rayradiance.w))), 0.0, 0.99);

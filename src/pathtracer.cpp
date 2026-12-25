@@ -172,7 +172,8 @@ struct material {
     float value;
     int spectrumID;
 	float roughness;
-	float refractiveIndex;
+	float eta;
+	std::string etatilde_glsl;
 	int type;
 };
 
@@ -1305,6 +1306,8 @@ private:
 	bool isSaveScene = false;
 	bool isLoadSDF = false;
 	bool isSaveSDF = false;
+	bool isModifyEtatilde = false;
+	bool isSaveEtatilde = false;
 	bool isLoadRender = false;
 	bool isSaveRender = false;
 
@@ -2210,10 +2213,31 @@ private:
 		}
 	}
 
+	void InsertMaterials() {
+	    for (int i = (materials.size() - 1);  i >= 0; i--) {
+			if (((materials[i].type & 7) == 2) && (((materials[i].type >> 3) & 3) == 0)) {
+			    std::string etatilde = materials[i].etatilde_glsl;
+				std::string functionName = "ComplexRefractiveIndex";
+				functionName.append(std::to_string(i + 1));
+				etatilde.insert(etatilde.find("ComplexRefractiveIndex") + 23 - 1, std::to_string(i + 1));
+				std::string code = "\n\tif (int(materialID) == ";
+				code.append(std::to_string(i));
+				code.append(") {\n\tetatilde = ComplexRefractiveIndex");
+				code.append(std::to_string(i + 1));
+				code.append("(l);\n}\n");
+				std::cout << code << std::endl;
+				std::cout << etatilde << std::endl;
+				computeShaderCode.insert(computeShaderCode.find("// Complex Refractive Index Code Here") + 38, code);
+				computeShaderCode.insert(computeShaderCode.find("// All Complex Refractive Index Functions Are Inserted Here") + 60, etatilde);
+			}
+		}
+	}
+
 	void CreateComputePipeline() {
 		computeShaderCode = ReadFile("./src/shader.comp");
 
 		InsertSDF();
+		InsertMaterials();
 
 		VkPipelineShaderStageCreateInfo computeShaderStage{};
 		computeShaderStage = CreateShaderStageInfo(CreateShaderModule(GLSLToSPIRV(computeShaderCode, EShLangCompute)), VK_SHADER_STAGE_COMPUTE_BIT, "main");
@@ -2898,44 +2922,62 @@ private:
 		for (size_t i = 0; i < materials.size(); i++) {
 		    materials[i].type = 0;
 			materials[i].roughness = scene["material"][i]["roughness"];
-			materials[i].refractiveIndex = scene["material"][i]["eta"];
 			if (scene["material"][i]["type"] == "diffuse") {
 			    materials[i].type |= 1;
+				materials[i].eta = scene["material"][i]["eta"];
+				bool isError = true;
 				if (!scene["material"][i]["reflectance"]["value"].is_null()) {
 				    materials[i].value = scene["material"][i]["reflectance"]["value"];
 					materials[i].type |= 1 << 3;
+					isError &= false;
 				}
 				if (!scene["material"][i]["reflectance"]["spectrum"].is_null()) {
 				    materials[i].spectrumID = scene["material"][i]["reflectance"]["spectrum"];
 					materials[i].type |= 1 << 4;
+					isError &= false;
 				}
-				if (((materials[i].type >> 3) & 3) == 0) {
+				if (isError) {
 				    std::cout << "Either Value Or Spectrum Or Code Of reflectance Must Be Specified For The Material " << (i + 1) << std::endl;
 					exit(1);
 				}
 			}
 			if (scene["material"][i]["type"] == "metallic") {
 			    materials[i].type |= 2;
-				if (!scene["material"][i]["k"]["value"].is_null()) {
-				    materials[i].value = scene["material"][i]["k"]["value"];
+				bool isError = true;
+				if (!scene["material"][i]["etatilde"]["value"].is_null()) {
+				    materials[i].value = scene["material"][i]["etatilde"]["value"];
 					materials[i].type |= 1 << 3;
+					isError &= false;
 				}
-				if (((materials[i].type >> 3) & 3) == 0) {
-				    std::cout << "Either Value Or Code Of k Must Be Specified For The Material " << (i + 1) << std::endl;
+				if (!scene["material"][i]["etatilde"]["glsl"].is_null()) {
+				    materials[i].etatilde_glsl = scene["material"][i]["etatilde"]["glsl"];
+					materials[i].type = materials[i].type & ~(3 << 3);
+					if (isError == false) {
+					    std::cout << "Can't Specify Value And glsl At The Same Time For The Material " << (i + 1) << std::endl;
+						exit(1);
+					}
+					isError &= false;
+				}
+				if (isError) {
+				    std::cout << "Either Value Or Code Of etatilde Must Be Specified For The Material " << (i + 1) << std::endl;
 					exit(1);
 				}
 			}
 			if (scene["material"][i]["type"] == "dielectric") {
 			    materials[i].type |= 3;
+				materials[i].eta = scene["material"][i]["eta"];
+				bool isError = true;
 				if (!scene["material"][i]["sigma_a"]["value"].is_null()) {
 				    materials[i].value = scene["material"][i]["sigma_a"]["value"];
 					materials[i].type |= 1 << 3;
+					isError &= false;
 				}
 				if (!scene["material"][i]["sigma_a"]["spectrum"].is_null()) {
 				    materials[i].spectrumID = scene["material"][i]["sigma_a"]["spectrum"];
 					materials[i].type |= 1 << 4;
+					isError &= false;
 				}
-				if (((materials[i].type >> 3) & 3) == 0) {
+				if (isError) {
 				    std::cout << "Either Value Or Spectrum Or Code Of sigma_a Must Be Specified For The Material " << (i + 1) << std::endl;
 					exit(1);
 				}
@@ -3088,17 +3130,21 @@ private:
 				}
 			}
 			scene["material"][i]["roughness"] = RoundDecimal((double)materials[i].roughness, 1e5);
-			scene["material"][i]["eta"] = RoundDecimal((double)materials[i].refractiveIndex, 1e5);
 			if ((materials[i].type & 7) == 1) {
+			    scene["material"][i]["eta"] = RoundDecimal((double)materials[i].eta, 1e5);
 			    scene["material"][i]["type"] = "diffuse";
 			}
 			if ((materials[i].type & 7) == 2) {
-    			if ((materials[i].type >> 3) & 1) {
-    			    scene["material"][i]["k"]["value"] = materials[i].value;
-    			}
+                if (((materials[i].type >> 3) & 3) == 1) {
+                    scene["material"][i]["etatilde"]["value"] = materials[i].value;
+                }
+                if (((materials[i].type >> 3) & 3) == 0) {
+                    scene["material"][i]["etatilde"]["glsl"] = materials[i].etatilde_glsl;
+                }
 			    scene["material"][i]["type"] = "metallic";
 			}
 			if ((materials[i].type & 7) == 3) {
+			    scene["material"][i]["eta"] = RoundDecimal((double)materials[i].eta, 1e5);
 			    scene["material"][i]["type"] = "dielectric";
 				if ((materials[i].type >> 3) & 1) {
 				    scene["material"][i]["sigma_a"]["value"] = materials[i].value;
@@ -3204,7 +3250,11 @@ float sdfmaterial(in vec3 p)
 })"
 		};
 		static spectrum newSpectrum = { 0, 550.0f, 100.0f };
-		static material newMaterial = { 1.0f, 1, 1.0f, 1.0f, 1 };
+		static material newMaterial = { 1.0f, 1, 1.0f, 1.0f, "", 9 };
+		static std::string newEtatilde = R"(
+vec2 ComplexRefractiveIndex(in float l) {
+    return vec2(1.0, 0.0);
+})";
 		static light newLight = { { 5500.0f, 1.0f } };
 
 		static std::vector<float> spectrumGraph{};
@@ -3622,39 +3672,79 @@ float sdfmaterial(in vec3 p)
 					}
 					isUpdateUBO |= ImGui::SliderInt("type", &type, 1, 3, label.data());
 					materials[materialSelection].type = (materials[materialSelection].type & ~7) | type;
-					label = "NULL";
-					switch(type) {
-					    case 1:
-							label = "reflectance";
-							break;
-						case 2:
-						    label = "k";
-							break;
-						case 3:
-						    label = "sigma_a";
-							break;
-					}
 					isUpdateUBO |= ImGui::SliderFloat("roughness", &materials[materialSelection].roughness, 0.0f, 1.0f, "%.3f");
-					isUpdateUBO |= ImGui::DragFloat("eta", &materials[materialSelection].refractiveIndex, 0.01f, 1.0f, 3.0f, "%.2f");
+                    if ((materials[materialSelection].type & 7) != 2) {
+                        isUpdateUBO |= ImGui::DragFloat("eta", &materials[materialSelection].eta, 0.01f, 1.0f, 3.0f, "%.2f");
+                    }
+					label = "NULL";
+                    switch(type) {
+                        case 1:
+                            label = "reflectance";
+                            break;
+                        case 2:
+                            label = "etatilde";
+                            break;
+                        case 3:
+                            label = "sigma_a";
+                            break;
+                    }
 					if (ImGui::TreeNode(label.data())) {
 					    if (ImGui::ArrowButton("##Left", ImGuiDir_Left)) {
-							if (((materials[materialSelection].type >> 3) & 3) == 3) {
-							    materials[materialSelection].type -= 1 << 4;
-								isUpdateUBO = true;
+							if ((materials[materialSelection].type & 7) != 2) {
+    							if (((materials[materialSelection].type >> 3) & 3) == 3) {
+    							    materials[materialSelection].type -= 1 << 4;
+    								isUpdateUBO = true;
+    							}
+							} else {
+							    if (((materials[materialSelection].type >> 3) & 3) == 0) {
+    							    materials[materialSelection].type += 1 << 3;
+                                    materials[materialSelection].etatilde_glsl = "";
+    								isUpdateUBO = true;
+                                    isRecompile = true;
+    							}
 							}
 						}
 						ImGui::SameLine();
 						if (ImGui::ArrowButton("##Right", ImGuiDir_Right)) {
-							if (((materials[materialSelection].type >> 3) & 3) == 1) {
-							    materials[materialSelection].type += 1 << 4;
-								isUpdateUBO = true;
+						    if ((materials[materialSelection].type & 7) != 2) {
+    							if (((materials[materialSelection].type >> 3) & 3) == 1) {
+    							    materials[materialSelection].type += 1 << 4;
+    								isUpdateUBO = true;
+    							}
+							} else {
+			                    if (((materials[materialSelection].type >> 3) & 3) == 1) {
+    							    materials[materialSelection].type -= 1 << 3;
+                                    materials[materialSelection].etatilde_glsl = newEtatilde;
+    								isUpdateUBO = true;
+                                    isRecompile = true;
+    							}
 							}
 						}
-    					if ((materials[materialSelection].type >> 3) & 1) {
-    					    isUpdateUBO |= ImGui::SliderFloat("value", &materials[materialSelection].value, 0.0f, 1.0f);
-    					}
-					    if ((materials[materialSelection].type >> 4) & 1) {
-					        isUpdateUBO |= ImGui::SliderInt("spectrum", &materials[materialSelection].spectrumID, 1, numSpectra);
+						if ((materials[materialSelection].type & 7) == 1) {
+           					if ((materials[materialSelection].type >> 3) & 1) {
+           					    isUpdateUBO |= ImGui::SliderFloat("value", &materials[materialSelection].value, 0.0f, 1.0f);
+           					}
+    					    if ((materials[materialSelection].type >> 4) & 1) {
+    					        isUpdateUBO |= ImGui::SliderInt("spectrum", &materials[materialSelection].spectrumID, 1, numSpectra);
+    						}
+						}
+						if ((materials[materialSelection].type & 7) == 2) {
+    						if ((materials[materialSelection].type >> 3) & 1) {
+       					        isUpdateUBO |= ImGui::DragFloat("eta", &materials[materialSelection].eta, 0.005f, 0.0f, 3.0f);
+                                isUpdateUBO |= ImGui::DragFloat("k", &materials[materialSelection].value, 0.005f, 0.0f, 3.0f);
+       					    }
+    						if (((materials[materialSelection].type >> 3) & 3) == 0) {
+    		                    isModifyEtatilde |= ImGui::Button("Modify etatilde", ImVec2(303 * scale, 0));
+    							isSaveEtatilde |= ImGui::Button("Save etatilde", ImVec2(303 * scale, 0));
+    						}
+						}
+						if ((materials[materialSelection].type & 7) == 3) {
+           					if ((materials[materialSelection].type >> 3) & 1) {
+           					    isUpdateUBO |= ImGui::DragFloat("value", &materials[materialSelection].value, 0.005f, 0.0f, 3.0f);
+           					}
+    					    if ((materials[materialSelection].type >> 4) & 1) {
+    					        isUpdateUBO |= ImGui::SliderInt("spectrum", &materials[materialSelection].spectrumID, 1, numSpectra);
+    						}
 						}
 						ImGui::TreePop();
 					}
@@ -3860,6 +3950,23 @@ float sdfmaterial(in vec3 p)
 		if (!SDFDir.empty()) {
 			std::cout << sdfs[sdfSelection].glsl << std::endl;
 			SaveFile(SDFDir, sdfs[sdfSelection].glsl);
+		}
+	}
+
+	void LoadEtatilde() {
+    	std::vector<std::string> refractiveIndexDir = pfd::open_file("Load etatilde", "", {"GLSL (.glsl)", "*.glsl"}, pfd::opt::none).result();
+    	if (!refractiveIndexDir.empty()) {
+    		materials[materialSelection].etatilde_glsl = ReadFile(refractiveIndexDir.at(0));
+    		isRecompile = true;
+    	}
+	}
+
+	void SaveEtatilde() {
+		std::string refractiveIndexDir = pfd::save_file("Save etatilde", "*.glsl", {"GLSL (.glsl)", "*.glsl"}, pfd::opt::force_overwrite).result();
+
+		if (!refractiveIndexDir.empty()) {
+			std::cout << materials[materialSelection].etatilde_glsl << std::endl;
+			SaveFile(refractiveIndexDir, materials[materialSelection].etatilde_glsl);
 		}
 	}
 
@@ -4236,7 +4343,7 @@ float sdfmaterial(in vec3 p)
 			    materialsArray.push_back(materials[i].value);
 				materialsArray.push_back((float)materials[i].spectrumID);
 				materialsArray.push_back(materials[i].roughness);
-				materialsArray.push_back(materials[i].refractiveIndex);
+				materialsArray.push_back(materials[i].eta);
 				materialsArray.push_back((float)materials[i].type);
 			}
 
@@ -4523,6 +4630,16 @@ float sdfmaterial(in vec3 p)
 				if (isSaveSDF) {
 					SaveSDF();
 					isSaveSDF = false;
+				}
+
+				if (isModifyEtatilde) {
+                    LoadEtatilde();
+                    isModifyEtatilde = false;
+				}
+
+				if (isSaveEtatilde) {
+                    SaveEtatilde();
+                    isSaveEtatilde = false;
 				}
 
 				if (windowFrame > 0) {
